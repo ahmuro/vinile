@@ -1,0 +1,28 @@
+# build
+/target/
+**/*.rs.bk
+
+# local reference material and copyrighted fixtures — never committed
+/sample-tracks/
+/UIref*.png
+/libadwaita_example*.png
+
+# private notes (the development diary), kept out of the repository
+/notes/
+
+# dev artifacts
+/tools/.venv/
+/tools/reference/
+*.onnx
+*.pb
+/.dev-data/
+
+# package builds (makepkg, packaging/fedora/build-rpm.sh)
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/vinile/
+/packaging/arch/*.pkg.tar.*
+/packaging/arch/*.log
+/packaging/fedora/out/
+/build-dir/
+/.flatpak-builder/

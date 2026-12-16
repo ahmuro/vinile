@@ -1,0 +1,216 @@
+# Vinile architecture
+
+How the code is organised and how the parts work together. For the reasons behind the design, with measurements, see [design.md](design.md). For building and testing, see [development.md](development.md).
+
+## The crates
+
+```
+                         ┌──────────────────────────────┐
+                         │  vinile  (crates/app)       │  GTK 4 + libadwaita UI, MPRIS,
+                         │                              │  settings, keyring, checks
+                         └──┬──────┬──────┬──────┬────┬─┘
+                            │      │      │      │    │
+          ┌─────────────────┘      │      │      │    └──────────────┐
+          ▼                        ▼      │      ▼                   ▼
+  vinile-library          vinile-playback│  vinile-radio     vinile-online
+  (DB, scan, watch,        (decode, gapless│  (similarity,      (LRCLIB, pictures,
+   identity, plays,         engine, queue, │   radio, mixes;    scrobbling;
+   insights, backup,        PipeWire)      │   pure logic)      network only)
+   replaced files)                ▲        ▼
+          │                       │   vinile-analysis ──► vinile-gpu-protocol ◄── vinile-gpu
+          ▼                       └── (mel, EffNet, moods,        (pipe frames)       (separate binary:
+  vinile-playlists                    bliss, MAEST on tract)                         EffNet + MAEST on
+  (.m3u8 parse/write)                                                                 burn/Vulkan)
+```
+
+| Crate | What it does | Main modules |
+|---|---|---|
+| `vinile-playlists` | Extended-M3U parsing and writing. The files are the source of truth, so a parse followed by a write reproduces a file byte for byte; writes are atomic (temp file, fsync, rename). | `lib.rs` |
+| `vinile-library` | The music library: SQLite schema and migrations, the scan and live watcher, tags, artwork cache, track identity, play history, likes, online data storage, replaced files, stored mixes, Insights, backup and restore. Writes nothing in the music folder except playlists. | `db`, `sync`, `watch`, `tags`, `identity`, `model`, `artwork`, `plays`, `user`, `edit`, `online`, `analysis`, `mixes`, `replace`, `insights`, `backup` |
+| `vinile-playback` | The player: Symphonia decoding at native resolution, gapless trimming, a lock-free PCM transport, the PipeWire output with device-volume control and bit-perfect monitoring, and the queue model. | `decode`, `mp4_gapless`, `pcm`, `output`, `engine`, `queue` |
+| `vinile-analysis` | One decode per track, resampled exactly as Essentia does, into the mel front end, Discogs-EffNet (400 styles, a 1280-d embedding), eight mood heads and bliss features. Then a second pass: MAEST embeddings for similarity. Runs on tract (CPU); the client for the graphics-card helper lives here too. | `pipeline`, `resample`, `mel`, `effnet`, `maest`, `models`, `gpu` |
+| `vinile-gpu-protocol` | The frames exchanged over the helper's stdin/stdout. | `lib.rs` |
+| `vinile-gpu` | A separate binary that runs EffNet and MAEST on the graphics card with burn (Vulkan). The networks are code; the weights are read from the downloaded models at start. | `main`, `effnet`, `maest`, `weights` |
+| `vinile-radio` | Pure logic over analysis results: the similarity index (mutual proximity against hubs), radio sessions, mix drawing under diversity rules, and flow ordering. | `index`, `radio`, `mix`, `rng` |
+| `vinile-online` | Network code only (blocking `ureq` on worker threads): LRCLIB, artist pictures (MusicBrainz, Deezer, Wikidata/Commons, fanart.tv), and the Last.fm, Libre.fm and ListenBrainz APIs. | `http`, `lrclib`, `images`, `lastfm`, `listenbrainz`, `scrobble` |
+| `vinile` (app) | The GTK application. | see [The app](#the-app) |
+
+## Threads and messages
+
+There is no async runtime. The GTK main loop runs the UI; everything else is a plain thread that reports back over a channel (crossbeam), which the main loop drains:
+
+- **Library:** the start-up scan, then the folder watcher (inotify through `notify`, debounced). Each change is applied to the database in a small batch, and a `LibraryEvent` tells the app.
+- **Player:** one control thread owns the queue, the decoders and the transport. It emits `PlayerEvent`s (track changed, position, state, errors, finished playbacks). A separate PipeWire thread owns the stream and its real-time callback, which never locks or allocates.
+- **Online:** three workers (lyrics, artist pictures, scrobbling) that share one reply channel.
+- **Analysis:** worker threads in the idle CPU class (`SCHED_IDLE`) with idle disk priority, plus the optional `vinile-gpu` process.
+- **Short-lived threads** do one-off work and hand the result back to the main loop: computing Insights, writing and reading backups, applying a replacement, starting the graphics-card helper, downloading MAEST. Mixes are quick enough for the main loop (49 in about 60 ms).
+
+SQLite runs in WAL mode with one writer connection and any number of readers, so the UI's reads never wait for a scan.
+
+**Damaged files** must not stop a thread. The scan's per-file step (`Library::scan_one`), the decoder's calls into Symphonia (`decode::guarded`) and each analysis job catch a panic and turn it into an error for that one file. The scan reports the file as unreadable, analysis marks it failed (not retried until the version changes), and playback skips it. Box walkers check every size read from a file against what is left of it. Pictures are decoded with a 16,384 px limit per side (`artwork::decode`/`open`).
+
+## Library
+
+**Scan and reconcile** (`sync`):
+- The first scan reads every file with lofty (read-only). A lenient MP4 reader recovers tags that lofty drops when an atom flagged UTF-8 holds Latin-1 bytes.
+- It takes technical details from the codec, stores the embedded covers once per distinct image, and renders them into the artwork cache with their palette colours.
+- Later starts compare size, mtime and inode, and read again only what changed.
+- The watcher feeds the same code with small batches of changed paths. A file that is still being copied is retried with backoff.
+
+**Identity** (`identity`):
+- `audio_id` hashes samples of the file's audio region only (after the ID3v2 tag or FLAC metadata, before trailers, or the MP4 `mdat` box), plus the exact duration.
+- Re-tagging and renaming don't change it. It keys the analysis results, and lets a renamed or moved file keep its track id, plays and likes.
+- A deleted file's track is marked *missing* rather than dropped, so putting the file back restores it.
+
+**Modelling** (`model`):
+- Artists come from the `ARTISTS` tag when present, otherwise from `ARTIST` split on `;`. Featured artists are split on ` feat. `, ` feat `, ` ft. ` and ` featuring `.
+- Albums are keyed by normalised title and album artist (the track artist when there is none); compilations group by title.
+- The year shown for an album comes from `store::album_year` in the app.
+
+**Replaced files** (`replace`):
+- When a track's file goes missing and a new file of the same song arrives, the track takes over the new file (path, audio id, format, tags, cover). Anything the new file had on its own (plays, a like, playlist entries…) moves to the track.
+- Sure matches are applied inside the scan's own transaction. Weaker ones are stored as suggestions.
+- Every replacement is logged, which makes Undo possible and lets older backups still match.
+
+**Playlists** (`edit`, with `vinile-playlists`):
+- Every edit re-reads the `.m3u8`, applies the change to that fresh copy and writes it atomically, keeping every other line as it was.
+- Renames of audio files rewrite the entries that named them, when the setting is on.
+
+### Database
+
+`library.db`, migrated with `rusqlite_migration`:
+
+| Version | Adds |
+|---|---|
+| V1 | `artists`, `genres`, `albums`, `artwork`, `tracks`, `track_artists`, `playlists`, `playlist_entries`: everything derived from the files, which a rescan can rebuild |
+| V2 | `play_events`: one row per playback (start, ms heard, context, how it ended, `counted`, `skipped`) |
+| V3 | `likes`, `playlist_covers` |
+| V4 | `lyrics` (fetched), `lyrics_offsets`, `artist_images`, `scrobbles` |
+| V5 | a `service` column on the scrobble queue (Last.fm, Libre.fm, ListenBrainz) |
+| V6 | `analysis` (embedding, 400 styles, 8 moods, bliss features; keyed by `audio_id`), `mood_exclusions` |
+| V7 | `maest` (MAEST embeddings, keyed by `audio_id`) |
+| V8 | `mixes` (each generated playlist for its day or week), `resume` (Continue playing) |
+| V9 | `replacements` (the log), `replacement_rejects` ("Not the same") |
+| V10 | `duplicate_dismissals` |
+| V11 | the play index also covers `started_at` and `counted`, so play counts come from the index alone |
+
+Play counts, skips and "last played" are always derived from `play_events`. A play is `counted` under the Last.fm rule (a track of at least 30 s, heard for half its length or 4 minutes). It is `skipped` when Next was pressed before 30 s or 20 % of the track, whichever comes first.
+
+### Backup format
+
+One zip, written atomically by `backup`. It holds `manifest.json`, `user_state.json`, `tracks.json` (the identity of every track the state mentions), `ids.json` (what each album, artist, genre and playlist id stands for, so contexts like `radio:artist:7` can move to another library's ids), `settings.json`, `images/`, an optional `playlists/` folder, and an optional `analysis.sqlite`. The full layout is in [design.md](design.md#backup-and-restore).
+
+A restore:
+1. Reads the zip. Each entry held in memory is limited to 1 GiB and all of them to 2 GiB together; going past a limit is an error, never a silently shortened entry. The analysis database is copied straight to a temporary file (up to 16 GiB) and merged by column name.
+2. Matches tracks by audio id, MusicBrainz id, path (including the replacement log's old ids and paths), then artist + title + duration within 2 s.
+3. Shows the preview, then merges or replaces.
+
+## Playback
+
+```
+queue ─► control thread ─► Decoder (Symphonia, native PCM) ─► PCM ring ─► PipeWire callback ─► device
+              ▲                                                  marks / discards
+              └──────────── PlayerEvents ◄── audible-track position ◄──┘
+```
+
+- **Decoding** (`decode`): integer PCM for lossless files, the decoder's own float for lossy ones; never resampled.
+  - Gapless trimming uses the LAME/Xing header for MP3, and `iTunSMPB` or the MP4 edit list (`mp4_gapless`) for AAC.
+  - The sample rate of AAC comes from the decoder's own configuration (the MP4 sample entry can't hold 96 kHz).
+  - A file with no sample rate or no channels is refused when opened.
+- **Transport** (`pcm`): one lock-free byte ring carries consecutive tracks back to back. Side queues carry *marks* (where each track starts) and *discards* (byte ranges to skip). That makes seeks, skips and queue changes instant without locks.
+- **Gapless** (`engine`): when the audible track's decoder ends, the next item is opened at once. If its format matches, its audio follows in the same ring; if not, the ring drains and the stream reopens.
+  - The queue's "current" item is always the audible one; it advances when the callback crosses into the next track.
+  - Prefetches are checked against the track just started (`target_token`), not the one the speakers are still finishing.
+- **Output** (`output`):
+  - The stream is opened at the file's rate, format and channel count, with `node.rate` and `node.force-rate`, so the graph switches rate even when `allowed-rates` holds only 48 kHz.
+  - A monitor watches the sink: its volume, whether that volume is software or hardware, its format, and whether it's a real device or a filter. That feeds the bit-perfect verdict.
+  - Volume goes to the device (its active Route, or the node's Props), the way GNOME does it. That needs write rights on the card or node: each object's permissions for Vinile come with it from the registry, and the bar's slider is greyed out without them (`SinkInfo::volume_control`).
+  - In a Flatpak (`/.flatpak-info`), PipeWire's session manager gives an app only read rights unless its connection says `media.category = Manager`, so Vinile says that there.
+- **Queue** (`queue`): one list with a moving position, a context kept in its original order, queued items, repeat modes, an optional context to carry on with (Autoplay's radio), and a session log. Pure logic, unit-tested.
+
+The app's `player.rs` turns `PlayerEvent`s into the bar, panels, play history, scrobbles and the saved queue (`playback.json`, written a second after a change and every 10 s while playing).
+
+## Analysis
+
+1. **Models** (`models`): nine files for the first pass (EffNet and eight mood heads, 22 MB) and MAEST (348 MB). They are downloaded from Essentia and each is checked against its SHA-256.
+2. **First pass** (`pipeline`):
+   - Decode once, down-mix, then resample to 16 kHz exactly as Essentia's `MonoLoader` does (a port of libsamplerate's linear converter) and to 22.05 kHz for bliss.
+   - Mel patches → EffNet → styles and embedding → mood heads.
+   - At most 15 minutes of a track is analysed.
+3. **Second pass:** MAEST over 30 s windows of the same mel bands, for similarity.
+4. **The graphics card** (`gpu`, `vinile-gpu`):
+   - The helper starts when 20 or more tracks wait, or for any MAEST work.
+   - It must match the processor on test patches at start and be fast enough, or it isn't used.
+   - Workers keep decoding and send mel patches through the pipe. Any failure redoes the track on the processor and turns the card off, with the reason shown.
+   - Tuned kernels are cached in `~/.cache/vinile/gpu`.
+5. **Snapshot:** the app builds a `vinile_radio::Index` from the stored results. It uses MAEST once 90 % of analysed tracks have it, EffNet until then, and is rebuilt whenever results or the set of tracks change.
+
+Results are keyed by `audio_id`, so they follow the audio across renames, re-tags and copies, and backups can carry them.
+
+## Radio and mixes
+
+- **Index** (`index`): brute-force search over every analysed track, about a millisecond a query. Similarity is *mutual proximity*: how unusually close two tracks are, measured against each one's usual closeness to everything. This stops a few "hub" tracks from turning up in every list.
+- **Radio** (`radio`):
+  - The query is 0.6 × the seed plus 0.4 × the recent tracks that weren't skipped.
+  - Candidates are the 150 nearest, minus recent plays and queued tracks, under artist and album rules.
+  - They are re-ranked by similarity, transition smoothness (tempo, with half and double time matching, and loudness) and mood continuity, then sampled from the top with a temperature.
+  - Skips push the query away; likes pull it closer.
+- **Mixes** (`mix`, plus the app's `mixes.rs`): drawn under diversity rules, then ordered by flow (a greedy chain, then 2-opt).
+  - Each mix is seeded from its id and its day or week, so it comes out the same all day.
+  - Mixes are stored in the `mixes` table for their period.
+
+## Online
+
+`vinile-online` holds the network calls. The app's `online.rs` runs them on three workers and stores the results through `vinile-library`.
+- **Lyrics:** the file first, then the database cache, then LRCLIB (exact lookup, then search). "Not found" is retried after 14 days.
+- **Artist pictures:** MusicBrainz relations → Deezer, a strict Deezer name search, then Wikidata/Commons; fanart.tv backgrounds with a key.
+  - Pictures render into the artwork cache like covers.
+  - "Not found" is remembered for 30 days.
+  - MusicBrainz is held to one request per second.
+- **Scrobbling:** a queue per service in the database, sent in batches of up to 50 with back-off. Refusals of the key keep the queue.
+- **Secrets** (`secrets.rs`) go to the keyring through `oo7` (Secret Service, or the portal in a sandbox). Without a keyring they go to a 0600 file.
+
+## The app
+
+`crates/app/src`, by area:
+
+| Area | Files |
+|---|---|
+| Start-up, command line, developer options | `main.rs` |
+| Hub: window, navigation, the library snapshot, every action (play, like, playlist edits, toasts with Undo) | `app.rs`, `nav.rs`, `store.rs` |
+| Pages | `pages/` (`home`, `search`, `recents`, `collections`, `detail`, `explore`, `insights`, `settings`, `settings_analysis`, `settings_backup`, `tabbed`) |
+| Page building blocks | `list.rs` (every page is one virtualized `GtkListView`), `hero.rs`, `table.rs` (the track table), `cards.rs`, `chart.rs`, `widgets.rs`, `backdrop.rs` |
+| Shell | `sidebar.rs`, `bar.rs`, `panels.rs` (info and queue), `lyrics.rs`, `menu.rs`, `dialogs.rs`, `coverview.rs` |
+| Playback glue | `player.rs`, `source.rs` (where the title leads), `resume.rs`, `radio.rs`, `mpris.rs` |
+| Background features | `analysis.rs`, `online.rs`, `mixes.rs`, `backup.rs`, `replacements.rs`, `liked.rs` |
+| Look | `style.css`, `palette.rs` (artwork colours in OKLab), `art.rs`, `genres.rs`, `data/icons/` |
+| State | `settings.rs` (`settings.json`), `secrets.rs` |
+| Checks | `selftest.rs` (`--selftest`, `--playcheck`, `--mixcheck`) |
+
+How pages work:
+- **Snapshot.** `store.rs` holds an in-memory copy of the library (tracks, albums, artists, genres, playlists, likes, play stats). It's rebuilt when the library changes, and pages refer to items by index into it.
+- **Built fresh.** Every page is rebuilt on navigation, and Back restores the scroll position.
+- **Virtualized lists.** A page is one `GtkListView` whose items are fixed widgets (hero, filter, headers), recycled track rows, and recycled rows of cards. Only what's on screen exists, and covers load only for rows near the visible area.
+- **Rebuilds in place.** A page rebuilt by an edit stays hidden on top of the old one until it has scrolled to the same rows, then replaces it. That's why adding to a playlist or answering something in Insights doesn't jump.
+- **Tabbed pages.** Settings and Insights use `pages/tabbed.rs`: a compact header, a row of tabs, and a sticky bar (a window handle) with the title and the same tabs, kept in step.
+- **Sidebar.** Changing pages only moves the sidebar's highlight. The sidebar is rebuilt only when the library or the playlists change, so a double-click's second press never lands on a widget that was just replaced.
+- **Cover view** (`coverview.rs`) draws the card itself.
+  - Under a 3D transform, GTK 4.24's renderers only draw plain textures reliably (clips, gradients and text go through an offscreen that partial redraws cut short).
+  - So every layer is a texture made at the card's size on screen: the cover, the paper, the text drawn into an image, the wear, and the light.
+  - Every layer gets the same transform, and the layers are remade when the window settles at a size where they'd look different.
+
+## Files on disk
+
+| Path | Written by |
+|---|---|
+| `<music>/*.m3u8` | playlist edits, rename repair, the Liked playlist, Save as playlist, restore (missing playlists only) |
+| `~/.config/vinile/settings.json` | `settings.rs` (atomic, flushed to disk) |
+| `~/.config/vinile/secrets.json` | only without a keyring (mode 600) |
+| `~/.local/share/vinile/library.db` | `vinile-library` |
+| `~/.local/share/vinile/playback.json` | the saved queue (`player.rs`) |
+| `~/.local/share/vinile/models/` | model downloads (checked, then renamed into place) |
+| `~/.local/share/vinile/backups/` | Back up now (wherever you choose), weekly backups (`vinile-auto-*`, newest 8 kept) |
+| `~/.local/share/vinile/playlist-covers/` | Change cover… |
+| `~/.cache/vinile/art/`, `artist-banners/`, `gpu/` | artwork renders, fanart.tv backgrounds, tuned GPU kernels and the MAEST check |
+
+With `--data-dir <dir>`, the three Vinile folders become `<dir>/config`, `<dir>/data` and `<dir>/cache`.

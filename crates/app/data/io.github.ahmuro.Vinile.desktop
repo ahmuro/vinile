@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vinile
+GenericName=Music Player
+Comment=Play your music folder bit-perfectly, with radios and mixes made from how it sounds
+Exec=vinile
+Icon=io.github.ahmuro.Vinile
+Terminal=false
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=music;player;audio;library;playlist;album;vinyl;flac;lyrics;scrobble;radio;
+StartupNotify=true
+SingleMainWindow=true

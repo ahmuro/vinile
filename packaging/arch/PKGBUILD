@@ -1,0 +1,81 @@
+# Vinile for Arch Linux and CachyOS, built from the git checkout this file is in: its
+# committed HEAD (uncommitted changes aren't included). Two packages: the app, and the
+# optional helper that runs audio analysis on the graphics card.
+#
+#   cd packaging/arch && makepkg -si
+#
+# To build another checkout or clone: VINILE_REPO=/path/to/vinile makepkg -si
+
+_repo=${VINILE_REPO:-$(git -C "$startdir" rev-parse --show-toplevel 2>/dev/null)}
+_commit=$(git -C "$_repo" rev-parse HEAD)
+
+pkgbase=vinile-git
+pkgname=(vinile-git vinile-gpu-git)
+# <Cargo.toml's version>.r<commits>.g<hash>, worked out here: makepkg writes what a pkgver()
+# function returns back into this file, which would leave the checkout changed by each build.
+pkgver=$(printf '%s.r%s.g%s' \
+  "$(git -C "$_repo" show "$_commit:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n1)" \
+  "$(git -C "$_repo" rev-list --count "$_commit")" \
+  "$(git -C "$_repo" rev-parse --short=7 "$_commit")")
+pkgrel=1
+pkgdesc='Play your music folder, bit-perfect: a local music player with radios and mixes'
+arch=(x86_64)
+url='https://github.com/ahmuro/vinile'
+license=(GPL-3.0-or-later)
+makedepends=(cargo clang git glib2 gtk4 libadwaita pipewire pkgconf)
+# makepkg's LTO turns the C parts (ring, SQLite, libspa) into GCC bytecode, which Rust's
+# linker can't read. The release profile's own LTO still applies.
+options=(!lto)
+source=("vinile::git+file://$_repo#commit=$_commit")
+sha256sums=(SKIP)
+
+prepare() {
+  cd vinile
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd vinile
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p vinile -p vinile-gpu
+}
+
+check() {
+  cd vinile
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release --workspace
+}
+
+package_vinile-git() {
+  depends=(glib2 glibc graphene gtk4 libadwaita libgcc libpipewire pango pipewire)
+  optdepends=(
+    'vinile-gpu-git: audio analysis on the graphics card'
+    'org.freedesktop.secrets: keep sign-ins in the keyring (gnome-keyring, kwallet, …)'
+    'xdg-desktop-portal: global shortcuts'
+  )
+  provides=(vinile)
+  conflicts=(vinile)
+
+  cd vinile
+  install -Dm755 target/release/vinile -t "$pkgdir/usr/bin"
+  install -Dm644 crates/app/data/io.github.ahmuro.Vinile.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 crates/app/data/io.github.ahmuro.Vinile.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+  install -Dm644 crates/app/data/icons/hicolor/scalable/apps/io.github.ahmuro.Vinile.svg \
+    -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 crates/app/data/icons/hicolor/symbolic/apps/io.github.ahmuro.Vinile-symbolic.svg \
+    -t "$pkgdir/usr/share/icons/hicolor/symbolic/apps"
+  install -Dm644 README.md docs/user-guide.md -t "$pkgdir/usr/share/doc/vinile"
+}
+
+package_vinile-gpu-git() {
+  pkgdesc='Runs Vinile’s audio analysis on the graphics card (Vulkan)'
+  depends=(glibc libgcc vinile-git vulkan-icd-loader)
+  optdepends=('vulkan-driver: the Vulkan driver for your graphics card')
+  provides=(vinile-gpu)
+  conflicts=(vinile-gpu)
+
+  cd vinile
+  # Arch's place for a program's helpers; Vinile looks there (`gpu_helper`).
+  install -Dm755 target/release/vinile-gpu -t "$pkgdir/usr/lib/vinile"
+}

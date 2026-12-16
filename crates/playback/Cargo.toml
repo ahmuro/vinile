@@ -1,0 +1,19 @@
+[package]
+name = "vinile-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+symphonia.workspace = true
+pipewire.workspace = true
+rtrb.workspace = true
+serde = { version = "1", features = ["derive"] }
+crossbeam-channel = "0.5"
+
+[dev-dependencies]
+serde_json = "1"
+tracing-subscriber.workspace = true

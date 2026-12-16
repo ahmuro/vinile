@@ -1,0 +1,863 @@
+/* Vinile — base stylesheet.
+ * Libadwaita supplies plumbing only; every visible surface is styled here with its own metrics.
+ * Radii: 4px (rows, thumbnails, inputs) · 6px (buttons, covers, cards). Spacing grid: 4/8.
+ */
+
+:root {
+  --sn-bg: #0b0b0c;
+  --sn-sidebar: #0e0e10;
+  --sn-panel: #111113;
+  --sn-bar: #101012;
+  --sn-hover: rgba(255,255,255,0.055);
+  --sn-active: rgba(255,255,255,0.09);
+  --sn-selected: rgba(255,255,255,0.11);
+  --sn-divider: rgba(255,255,255,0.065);
+  --sn-text: rgba(255,255,255,0.94);
+  --sn-text-2: rgba(255,255,255,0.62);
+  --sn-text-3: rgba(255,255,255,0.4);
+  --sn-ok: #5fd38d;
+  /* Overridden by .pal-N classes (artwork colours); these apply when there is no artwork. */
+  --sn-tint: #23232b;
+  --sn-accent: #9fb4ff;
+}
+
+window.vinile, .sn-root {
+  background: var(--sn-bg);
+  color: var(--sn-text);
+  font-size: 13px;
+}
+
+/* ---------- generic resets for our own controls ---------- */
+button.sn-icon {
+  all: unset;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 6px;
+  color: var(--sn-text-2);
+  -gtk-icon-size: 16px;
+}
+button.sn-icon > image { margin: 0 8px; }
+button.sn-icon:hover { background: var(--sn-hover); color: var(--sn-text); }
+button.sn-icon:active { background: var(--sn-active); }
+button.sn-icon.on { color: var(--sn-accent); }
+button.sn-icon.small { min-width: 28px; min-height: 28px; }
+button.sn-icon.small > image { margin: 0 6px; }
+
+/* ---------- sidebar ---------- */
+.sn-sidebar {
+  background: var(--sn-sidebar);
+  border-right: 1px solid var(--sn-divider);
+  padding: 0 8px 8px 8px;
+}
+.sn-topnav { padding: 8px 0 6px 0; }
+.sn-section {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  color: var(--sn-text-3);
+  margin: 14px 10px 4px 10px;
+}
+button.sn-nav {
+  all: unset;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--sn-text-2);
+  font-weight: 500;
+}
+button.sn-nav image { -gtk-icon-size: 16px; margin-right: 12px; }
+button.sn-nav:hover { background: var(--sn-hover); color: var(--sn-text); }
+button.sn-nav.current { background: var(--sn-active); color: var(--sn-text); }
+button.sn-nav.current image { color: var(--sn-accent); }
+
+button.sn-pl {
+  all: unset;
+  padding: 5px 6px;
+  border-radius: 6px;
+}
+button.sn-pl:hover { background: var(--sn-hover); }
+button.sn-pl.current { background: var(--sn-active); }
+.sn-pl-title { font-weight: 500; color: var(--sn-text); }
+.sn-pl-sub { font-size: 11.5px; color: var(--sn-text-3); }
+
+/* ---------- covers ---------- */
+.sn-cover { border-radius: 4px; }
+/* Nothing playing: a faint empty sleeve in the bar. */
+image.sn-cover.empty { background-color: alpha(white, 0.05); color: alpha(white, 0.13); }
+.sn-cover.r6 { border-radius: 6px; }
+.sn-cover-shadow { border-radius: 6px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
+
+/* ---------- hero ---------- */
+.sn-hero { padding: 56px 32px 20px 32px; }
+.sn-hero-bg { opacity: 0.55; }
+.sn-hero-fade { background-image: linear-gradient(to bottom, alpha(var(--sn-tint), 0.55), alpha(var(--sn-bg), 0.0) 35%, var(--sn-bg)); }
+.sn-hero-tint { background-image: linear-gradient(to bottom, alpha(var(--sn-tint), 0.95) 0%, alpha(var(--sn-tint), 0.55) 55%, var(--sn-bg) 100%); }
+.sn-kind {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.0px;
+  color: rgba(255,255,255,0.8);
+}
+.sn-title {
+  font-size: 48px;
+  font-weight: 800;
+  letter-spacing: -0.2px;
+  color: white;
+}
+.sn-meta { color: rgba(255,255,255,0.78); }
+.sn-meta .link { color: white; font-weight: 600; }
+.sn-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255,255,255,0.3);
+  color: rgba(255,255,255,0.85);
+}
+
+button.sn-primary {
+  all: unset;
+  min-height: 36px;
+  padding: 0 18px 0 14px;
+  border-radius: 6px;
+  background: var(--sn-accent);
+  color: #0b0b0c;
+  font-weight: 700;
+}
+button.sn-primary image { margin-right: 8px; -gtk-icon-size: 16px; }
+button.sn-primary:hover { background: mix(var(--sn-accent), white, 0.15); }
+button.sn-secondary {
+  all: unset;
+  min-height: 36px;
+  padding: 0 16px 0 12px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.09);
+  color: var(--sn-text);
+  font-weight: 600;
+}
+button.sn-secondary image { margin-right: 8px; -gtk-icon-size: 16px; }
+button.sn-secondary:hover { background: rgba(255,255,255,0.14); }
+button.sn-round {
+  all: unset;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 6px;
+  color: var(--sn-text-2);
+}
+button.sn-round > image { margin: 0 10px; -gtk-icon-size: 16px; }
+button.sn-round:hover { background: rgba(255,255,255,0.09); color: var(--sn-text); }
+/* The hero's icon buttons sit edge to edge: their 10 px inner margins make a gap between icons
+   like the one between Shuffle and the first icon. ⋮ is a 4 px glyph in a 16 px icon, so its
+   (square) button overlaps the empty edge of the one before by 6 px to keep the dots that far
+   too. */
+button.sn-round + button.sn-round { margin-left: -8px; }
+button.sn-round + button.sn-round.sn-hero-more { margin-left: -14px; }
+
+/* ---------- filter bar ---------- */
+.sn-filter {
+  min-height: 30px;
+  border-radius: 4px;
+  background: rgba(255,255,255,0.06);
+  box-shadow: none;
+  outline: none;
+  color: var(--sn-text);
+  padding: 0 8px;
+}
+.sn-filter:focus-within { background: rgba(255,255,255,0.09); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.18); }
+.sn-filter > image { color: var(--sn-text-3); }
+.sn-filter text placeholder { color: var(--sn-text-3); }
+
+/* ---------- track table ---------- */
+.sn-thead {
+  min-height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--sn-divider);
+  margin: 0 20px;
+}
+.sn-thead label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  color: var(--sn-text-3);
+}
+listview.sn-tracks { background: transparent; padding: 4px 20px 24px 20px; }
+listview.sn-tracks > row {
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 4px;
+  outline: none;
+}
+listview.sn-tracks > row:hover { background: var(--sn-hover); }
+listview.sn-tracks > row:selected { background: var(--sn-selected); }
+.sn-num { font-feature-settings: "tnum"; color: var(--sn-text-3); }
+.sn-dur { font-feature-settings: "tnum"; color: var(--sn-text-2); }
+.sn-row-title { color: var(--sn-text); font-weight: 500; }
+.sn-row-title.playing { color: var(--sn-accent); }
+.sn-num.playing { color: var(--sn-accent); font-weight: 700; }
+.sn-row-sub { color: var(--sn-text-2); }
+.sn-row-q { font-size: 10.5px; font-weight: 700; letter-spacing: 0.4px; color: var(--sn-text-3); }
+.sn-hover-play {
+  all: unset;
+  border-radius: 4px;
+  background: rgba(0,0,0,0.55);
+  color: white;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.sn-hover-play image { -gtk-icon-size: 16px; }
+row:hover .sn-hover-play { opacity: 1; }
+button.sn-like { all: unset; min-width: 28px; min-height: 28px; border-radius: 6px; color: var(--sn-text-3); }
+button.sn-like > image { margin: 0 6px; -gtk-icon-size: 16px; }
+button.sn-like.liked { color: var(--sn-accent); }
+button.sn-like:hover { color: var(--sn-text); background: var(--sn-hover); }
+button.sn-rowinfo { opacity: 0; }
+row:hover button.sn-rowinfo, row:selected button.sn-rowinfo { opacity: 1; }
+.sn-section-title { font-size: 16px; font-weight: 700; margin: 22px 32px 6px 32px; }
+
+/* ---------- right panel ---------- */
+.sn-panel {
+  background: var(--sn-panel);
+  border-left: 1px solid var(--sn-divider);
+}
+.sn-panel-head { min-height: 44px; padding: 0 8px 0 8px; }
+.sn-panel-close { margin-right: 6px; }
+.sn-panel-head label { font-weight: 700; }
+.sn-kv-head {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  color: var(--sn-text-3);
+  margin: 16px 0 6px 0;
+}
+.sn-k { color: var(--sn-text-3); font-size: 12px; }
+.sn-v { color: var(--sn-text); font-size: 12px; }
+.sn-chip {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(255,255,255,0.07);
+  color: var(--sn-text-2);
+}
+.sn-qrow { padding: 4px 8px; border-radius: 4px; }
+.sn-qrow:hover { background: var(--sn-hover); }
+.sn-qrow.now { background: var(--sn-active); }
+/* What played since the queue's context started (above Now playing). */
+/* The title of a radio was clicked: "Now playing" pulses where it is. */
+@keyframes sn-qflash {
+    0% { box-shadow: inset 0 0 0 2px alpha(var(--sn-accent), 0); }
+    25% { box-shadow: inset 0 0 0 2px var(--sn-accent); }
+    50% { box-shadow: inset 0 0 0 2px alpha(var(--sn-accent), 0.2); }
+    75% { box-shadow: inset 0 0 0 2px var(--sn-accent); }
+    100% { box-shadow: inset 0 0 0 2px alpha(var(--sn-accent), 0); }
+}
+.sn-qrow.now.flash { animation: sn-qflash 1200ms ease-in-out; }
+.sn-qrow.played { opacity: 0.55; }
+.sn-qrow.played:hover { opacity: 0.9; }
+
+/* ---------- player bar ---------- */
+.sn-bar {
+  background: var(--sn-bar);
+  border-top: 1px solid var(--sn-divider);
+  padding: 10px 16px;
+  min-height: 64px;
+}
+.sn-bar-title { font-weight: 600; }
+.sn-now-title { font-size: 15px; font-weight: 600; }
+/* Inline like button: no taller than the title's line, so the three text rows stay evenly spaced. */
+button.sn-like.inline { min-width: 20px; min-height: 18px; border-radius: 4px; }
+button.sn-like.inline > image { margin: 0 2px; -gtk-icon-size: 14px; }
+.sn-bar-artist { color: var(--sn-text-2); font-size: 12px; }
+.sn-tech { color: var(--sn-text-3); font-size: 11px; font-feature-settings: "tnum"; }
+/* Bit-perfect: the dot is coloured, the words match the tech line until hovered. */
+.sn-bp { color: var(--sn-text-3); font-size: 11px; font-weight: 600; transition: color 200ms ease-out; }
+.sn-bp-box:hover > .sn-bp { color: var(--sn-ok); }
+.sn-bp-box:hover > .sn-bp.warn { color: #e0a84f; }
+.sn-bp-dot { min-width: 6px; min-height: 6px; border-radius: 3px; background: var(--sn-ok); }
+.sn-bp-dot.warn { background: #e0a84f; }
+.sn-time { color: var(--sn-text-3); font-size: 11px; font-feature-settings: "tnum"; }
+button.sn-play {
+  all: unset;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 6px;
+  color: var(--sn-text);
+}
+button.sn-play image { margin: 0 8px; -gtk-icon-size: 20px; }
+button.sn-play:hover { background: var(--sn-hover); }
+
+scale.sn-seek, scale.sn-vol { padding: 6px 0; min-height: 4px; }
+scale.sn-seek trough, scale.sn-vol trough {
+  min-height: 3px;
+  border-radius: 2px;
+  background: rgba(255,255,255,0.14);
+  outline: none;
+}
+scale.sn-seek highlight, scale.sn-vol highlight {
+  min-height: 3px;
+  border-radius: 2px;
+  background: var(--sn-text);
+}
+scale.sn-seek:hover highlight, scale.sn-vol:hover highlight { background: var(--sn-accent); }
+scale.sn-seek slider, scale.sn-vol slider {
+  min-width: 10px;
+  min-height: 10px;
+  margin: -4px;
+  border-radius: 5px;
+  background: white;
+  box-shadow: none;
+  border: none;
+  opacity: 0;
+}
+scale.sn-seek:hover slider, scale.sn-vol:hover slider { opacity: 1; }
+
+/* window controls inside our content area */
+.sn-wincontrols button { min-width: 24px; min-height: 24px; }
+
+/* ================================================================ M3: pages */
+
+/* The page list: rows are plain containers; our own widgets draw hover and selection. */
+listview.sn-page { background: transparent; }
+listview.sn-page > row { padding: 0; background: none; outline: none; border-radius: 0; }
+listview.sn-page > row:hover { background: none; }
+
+/* ---------- track rows ---------- */
+.sn-trow {
+  min-height: 48px;
+  margin: 0 20px;
+  padding: 0 12px;
+  border-radius: 4px;
+}
+window.compact .sn-trow { min-height: 40px; }
+window.compact .sn-trow .sn-cover { -gtk-icon-size: 30px; }
+.sn-trow:hover { background: var(--sn-hover); }
+listview.sn-page > row:selected .sn-trow { background: var(--sn-selected); }
+/* (Its focus ring: see "keyboard focus" at the end.) */
+.sn-trow.missing .sn-row-title, .sn-trow.missing .sn-row-sub, .sn-trow.missing .sn-dur { color: var(--sn-text-3); }
+.sn-trow.missing .sn-row-title { font-style: italic; }
+.sn-trow .sn-hover-play { opacity: 0; }
+.sn-trow:hover .sn-hover-play { opacity: 1; }
+.sn-trow button.sn-rowinfo { opacity: 0; }
+.sn-trow:hover button.sn-rowinfo, listview.sn-page > row:selected .sn-trow button.sn-rowinfo { opacity: 1; }
+.sn-trow.drop-above { box-shadow: inset 0 2px 0 0 var(--sn-accent); }
+.sn-trow.drop-below { box-shadow: inset 0 -2px 0 0 var(--sn-accent); }
+/* Links inside labels are `link` nodes: keep them in the text colour, underline on hover. */
+label.sn-row-sub > link, label.sn-row-sub > link:visited { color: var(--sn-text-2); text-decoration-line: none; }
+label.sn-row-sub > link:hover { color: var(--sn-text); text-decoration-line: underline; }
+label.sn-row-sub:hover { text-decoration-line: none; }
+
+/* table header: sortable column titles */
+button.sn-th {
+  all: unset;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  color: var(--sn-text-3);
+  border-radius: 4px;
+}
+button.sn-th:hover { color: var(--sn-text); }
+button.sn-th.sorted { color: var(--sn-text); }
+button.sn-th image { -gtk-icon-size: 12px; margin-left: 4px; }
+
+/* ---------- covers ---------- */
+.sn-cover.r4 { border-radius: 4px; }
+.sn-cover.round { border-radius: 9999px; }
+.sn-noart {
+  background: rgba(255,255,255,0.06);
+  color: rgba(255,255,255,0.22);
+  -gtk-icon-transform: scale(0.42);
+}
+
+/* ---------- headers ---------- */
+.sn-hero.compact { padding: 52px 32px 18px 32px; }
+.sn-title.compact { font-size: 32px; }
+.sn-hero-tint.soft {
+  background-image: linear-gradient(to bottom, alpha(var(--sn-tint), 0.55) 0%, alpha(var(--sn-tint), 0.2) 60%, var(--sn-bg) 100%);
+}
+.sn-meta label { color: rgba(255,255,255,0.78); }
+.sn-meta label.link > link, .sn-meta label.link > link:visited { color: white; font-weight: 600; text-decoration-line: none; }
+.sn-meta label.link > link:hover { text-decoration-line: underline; }
+
+.sn-sticky {
+  min-height: 52px;
+  padding: 0 32px 0 24px;
+  background-image: linear-gradient(alpha(var(--sn-tint), 0.92), alpha(var(--sn-tint), 0.92)), linear-gradient(var(--sn-bg), var(--sn-bg));
+  box-shadow: 0 1px 0 var(--sn-divider), 0 6px 18px rgba(0,0,0,0.35);
+}
+.sn-sticky-title { font-size: 17px; font-weight: 700; color: white; }
+button.sn-sticky-play {
+  all: unset;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 9999px;
+  background: var(--sn-accent);
+  color: #0b0b0c;
+}
+button.sn-sticky-play image { margin: 0 9px; -gtk-icon-size: 16px; }
+button.sn-sticky-play:hover { background: mix(var(--sn-accent), white, 0.15); }
+
+.sn-filterbar { padding: 4px 32px 10px 32px; }
+.sn-filterbar .sn-filter { margin: 0; }
+button.sn-chip-btn {
+  all: unset;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: rgba(255,255,255,0.07);
+  color: var(--sn-text-2);
+  font-weight: 600;
+  font-size: 12px;
+}
+button.sn-chip-btn image { -gtk-icon-size: 14px; }
+button.sn-chip-btn:hover { background: rgba(255,255,255,0.11); color: var(--sn-text); }
+button.sn-chip-btn:checked { background: var(--sn-text); color: #0b0b0c; }
+dropdown.sn-dropdown > button {
+  min-height: 30px;
+  border-radius: 15px;
+  background: rgba(255,255,255,0.07);
+  box-shadow: none;
+  color: var(--sn-text-2);
+  font-weight: 600;
+  font-size: 12px;
+  padding: 0 10px 0 12px;
+}
+dropdown.sn-dropdown > button:hover { background: rgba(255,255,255,0.11); color: var(--sn-text); }
+
+.sn-section-row { margin: 22px 32px 6px 32px; }
+.sn-section-row .sn-section-title { margin: 0; }
+button.sn-link-btn {
+  all: unset;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--sn-text-3);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+button.sn-link-btn:hover { color: var(--sn-text); text-decoration: underline; }
+
+.sn-empty { margin: 64px 32px; color: var(--sn-text-3); }
+.sn-empty-title { font-size: 17px; font-weight: 700; color: var(--sn-text); margin-top: 6px; }
+.sn-empty-body { color: var(--sn-text-2); }
+
+/* ---------- cards ---------- */
+.sn-cardrow { margin: 4px 32px 18px 32px; }
+.sn-card { border-radius: 6px; }
+.sn-card-title { font-weight: 600; color: var(--sn-text); }
+.sn-card-sub { font-size: 12px; color: var(--sn-text-2); margin-top: 2px; }
+.sn-card:hover .sn-cover { filter: brightness(1.08); }
+button.sn-card-play {
+  all: unset;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 9999px;
+  background: var(--sn-accent);
+  color: #0b0b0c;
+  opacity: 0;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+  transition: opacity 120ms;
+}
+button.sn-card-play image { margin: 0 12px; -gtk-icon-size: 16px; }
+.sn-card:hover button.sn-card-play { opacity: 1; }
+button.sn-card-play:hover { background: mix(var(--sn-accent), white, 0.18); }
+.sn-genre-tile {
+  border-radius: 6px;
+  background-image: linear-gradient(135deg, alpha(var(--sn-tint), 0.82), alpha(mix(var(--sn-tint), black, 0.45), 0.9));
+  color: rgba(255,255,255,0.92);
+}
+.sn-genre-tile.hero { border-radius: 6px; }
+
+/* ---------- generated mixes ---------- */
+/* A mix cover: its colour rising over the covers, its kind and name at the bottom. Fixed hues
+   for moods, decades and the like; the artwork's colours (pal-N sets --sn-tint) for the rest. */
+.sn-mix-cover {
+  border-radius: 6px;
+  color: white;
+  --sn-mix: #4a5a6a;
+  background-image: linear-gradient(to top, alpha(var(--sn-mix), 0.96) 0%, alpha(var(--sn-mix), 0.78) 32%, alpha(var(--sn-mix), 0.18) 72%, alpha(var(--sn-mix), 0.0) 100%);
+}
+.sn-mix-cover.sn-mix-art {
+  background-image: linear-gradient(to top, alpha(mix(var(--sn-tint), white, 0.12), 0.97) 0%, alpha(var(--sn-tint), 0.8) 32%, alpha(var(--sn-tint), 0.2) 72%, alpha(var(--sn-tint), 0.0) 100%);
+}
+.sn-mix-label { font-weight: 700; letter-spacing: 0.08em; color: rgba(255,255,255,0.82); }
+.sn-mix-name { font-weight: 800; color: white; }
+.sn-mix-discovery { --sn-mix: #1f8a5b; }
+.sn-mix-forgotten { --sn-mix: #a0612c; }
+.sn-mix-happy { --sn-mix: #c98a10; }
+.sn-mix-sad { --sn-mix: #2f5fbf; }
+.sn-mix-relaxed { --sn-mix: #1f8a7f; }
+.sn-mix-energetic { --sn-mix: #c4352d; }
+.sn-mix-danceable { --sn-mix: #b02c8a; }
+.sn-mix-acoustic { --sn-mix: #8a6a3c; }
+.sn-mix-electronic { --sn-mix: #6a42c8; }
+.sn-mix-d60 { --sn-mix: #b0503a; }
+.sn-mix-d70 { --sn-mix: #b87a22; }
+.sn-mix-d80 { --sn-mix: #b0347f; }
+.sn-mix-d90 { --sn-mix: #3770bf; }
+.sn-mix-d00 { --sn-mix: #23897a; }
+.sn-mix-d10 { --sn-mix: #5d4cc4; }
+.sn-mix-d20 { --sn-mix: #c0405f; }
+.sn-mix-top { --sn-mix: #c8502f; }
+.sn-mix-recent { --sn-mix: #2f7fc4; }
+.sn-mix-art-frame { border-radius: 6px; }
+/* What a mix is, under its hero. */
+.sn-about { margin: 0 32px 14px 32px; color: var(--sn-text-2); font-size: 13px; }
+/* Turn analysis on, how daily mixes come (Home, Explore). */
+.sn-page-hint {
+  margin: 4px 32px 18px 32px;
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.05);
+  color: var(--sn-text-2);
+}
+.sn-page-hint > image { color: var(--sn-accent); -gtk-icon-size: 18px; }
+/* Continue playing: how far through, along the bottom of the cover. */
+progressbar.sn-card-progress { margin: 0 10px 10px 10px; }
+progressbar.sn-card-progress > trough { min-height: 4px; border-radius: 2px; background: rgba(0,0,0,0.55); }
+progressbar.sn-card-progress > trough > progress { min-height: 4px; border-radius: 2px; background: white; }
+
+/* ---------- search ---------- */
+.sn-searchhead { padding: 52px 32px 8px 32px; }
+.sn-searchbar {
+  min-height: 44px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.08);
+  box-shadow: none;
+  font-size: 16px;
+  padding: 0 12px;
+}
+.sn-searchbar:focus-within { background: rgba(255,255,255,0.1); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.2); }
+.sn-searchbar > image { color: var(--sn-text-3); -gtk-icon-size: 18px; }
+.sn-top-result {
+  margin: 4px 32px 8px 32px;
+  padding: 16px 28px 16px 16px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.05);
+}
+.sn-top-result:hover { background: rgba(255,255,255,0.075); }
+.sn-top-title { font-size: 22px; font-weight: 800; color: white; }
+
+/* ---------- settings ---------- */
+.sn-settings { margin: 8px 32px 48px 32px; }
+/* A group without a description gets a taller "single-line" header (to fit suffix buttons, none
+   here); without this its title sits lower than on the tabs whose first group has one. */
+.sn-settings preferencesgroup > box > box.header.single-line { min-height: 0; }
+.sn-settings preferencesgroup > box > box.header .title,
+.sn-settings preferencesgroup .heading { color: var(--sn-text); }
+.sn-settings list.boxed-list {
+  background: rgba(255,255,255,0.04);
+  box-shadow: 0 0 0 1px var(--sn-divider);
+  border-radius: 6px;
+}
+.sn-settings list.boxed-list > row { background: transparent; }
+.sn-settings list.boxed-list > row:hover { background: var(--sn-hover); }
+.sn-settings .subtitle { color: var(--sn-text-2); }
+
+/* ---------- insights ---------- */
+.sn-itile { background: rgba(255,255,255,0.04); border-radius: 6px; padding: 12px 14px; box-shadow: 0 0 0 1px var(--sn-divider); }
+.sn-itile-num { font-size: 20px; font-weight: 800; color: var(--sn-text); font-feature-settings: "tnum"; }
+.sn-itile-label { font-size: 12px; color: var(--sn-text-2); }
+.sn-icard { background: rgba(255,255,255,0.04); border-radius: 6px; padding: 14px 16px; box-shadow: 0 0 0 1px var(--sn-divider); margin-bottom: 10px; }
+.sn-isub { font-weight: 700; color: var(--sn-text); }
+.sn-inote, .sn-icount { font-size: 12px; color: var(--sn-text-2); font-feature-settings: "tnum"; }
+.sn-irank { min-width: 18px; color: var(--sn-text-3); font-feature-settings: "tnum"; }
+.sn-meter-name { color: var(--sn-text-2); }
+.sn-meter-value { font-size: 12px; color: var(--sn-text-2); font-feature-settings: "tnum"; }
+levelbar.sn-meter > trough { min-height: 6px; border-radius: 3px; background: rgba(255,255,255,0.08); padding: 0; border: none; box-shadow: none; }
+levelbar.sn-meter > trough > block { min-height: 6px; border-radius: 3px; border: none; box-shadow: none; }
+levelbar.sn-meter > trough > block.filled { background: var(--sn-accent); }
+levelbar.sn-meter > trough > block.empty { background: transparent; }
+.sn-chart { color: var(--sn-accent); font-size: 11px; margin-top: 4px; }
+.sn-qchip { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.07); color: var(--sn-text); font-feature-settings: "tnum"; }
+.sn-qchip.odd { background: transparent; color: var(--sn-text-2); box-shadow: inset 0 0 0 1px alpha(var(--sn-accent), 0.55); }
+.sn-ichips { margin-bottom: 10px; }
+list.sn-inner-list { background: transparent; box-shadow: none; margin: 0; border-radius: 0; }
+.sn-settings list.boxed-list.sn-inner-list > row { padding-left: 8px; }
+list.sn-dup-group { margin: 6px 0 0 0; }
+.sn-dup-dismiss { margin: 2px 0 6px 0; font-size: 12px; min-height: 26px; padding: 0 10px; }
+.sn-iartists { margin-top: 10px; }
+
+/* ---------- restore dialog ---------- */
+.sn-restore { margin-top: 6px; }
+.sn-restore-found { color: var(--sn-text); }
+.sn-restore-hint { font-size: 12px; color: var(--sn-text-2); margin: -8px 0 2px 28px; }
+.sn-restore-missing { font-size: 12px; color: var(--sn-text-2); }
+.sn-restore-note { font-size: 12px; color: var(--sn-text-2); margin-top: 4px; }
+
+/* "Which file replaced it?" */
+.sn-pick { margin: 6px 18px 18px 18px; }
+.sn-pick-title { font-weight: 600; font-size: 15px; color: var(--sn-text); }
+.sn-pick-note { font-size: 12px; color: var(--sn-text-2); margin-top: 6px; }
+
+/* ---------- sidebar ---------- */
+/* Sort / New next to PLAYLISTS: small and in the section label's grey. */
+button.sn-icon.sn-section-btn { margin: 10px 2px 0 0; min-width: 22px; min-height: 22px; color: var(--sn-text-3); -gtk-icon-size: 12px; }
+button.sn-icon.sn-section-btn > image { margin: 0 5px; }
+button.sn-icon.sn-section-btn:hover { color: var(--sn-text); }
+button.sn-pl.drop-into { background: alpha(var(--sn-accent), 0.18); box-shadow: inset 0 0 0 1px var(--sn-accent); }
+.sn-pl-scroll { background: transparent; }
+.sn-scanning { padding: 10px 10px 2px 10px; }
+
+/* ---------- panels ---------- */
+.sn-qrow.drop-above { box-shadow: inset 0 2px 0 0 var(--sn-accent); }
+.sn-qrow.drop-below { box-shadow: inset 0 -2px 0 0 var(--sn-accent); }
+.sn-qrow button.sn-qremove { opacity: 0; }
+.sn-qrow:hover button.sn-qremove { opacity: 1; }
+.sn-panel label.link > link, .sn-panel label.link > link:visited { color: var(--sn-text-2); text-decoration-line: none; }
+.sn-panel label.link > link:hover { color: var(--sn-text); text-decoration-line: underline; }
+
+/* bar like button */
+button.sn-like.liked { color: var(--sn-accent); }
+
+/* ---------- menus and dialogs ---------- */
+/* A menu's style node is a child of the button it opens from: everything it inherits (text colour
+   and size, icon size) is set here, so a menu looks the same wherever it opens. */
+popover.sn-menu > contents {
+  color: var(--sn-text);
+  font-size: 12.5px;
+  -gtk-icon-size: 16px;
+  background: #1b1b1f;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.08), 0 12px 32px rgba(0,0,0,0.55);
+  padding: 4px;
+}
+popover.sn-menu modelbutton { min-height: 30px; border-radius: 4px; padding: 0 10px; }
+popover.sn-menu modelbutton:hover { background: var(--sn-hover); }
+popover.sn-menu separator { margin: 4px 6px; background: var(--sn-divider); }
+.sn-dialog-entry { min-height: 36px; }
+
+/* ---------- sidebar: the playlist being played ---------- */
+button.sn-pl.playing .sn-pl-title { color: var(--sn-accent); }
+.sn-pl-mark {
+  background: rgba(0,0,0,0.6);
+  color: var(--sn-accent);
+  border-radius: 4px;
+  -gtk-icon-size: 16px;
+}
+.sn-hint { font-size: 11px; color: var(--sn-text-3); margin: 10px 8px 4px 8px; }
+
+/* ---------- dialogs in Vinile's own look (libadwaita alert dialogs) ---------- */
+dialog-host > dialog.alert sheet {
+  background-color: #17171a;
+  color: var(--sn-text);
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.08), 0 16px 48px rgba(0,0,0,0.6);
+}
+dialog.alert .message-area { padding-top: 24px; padding-bottom: 4px; }
+dialog.alert .message-area > .heading-bin,
+dialog.alert .message-area > .body,
+dialog.alert .message-area > .child { padding-left: 22px; padding-right: 22px; }
+dialog.alert .message-area .heading-bin label { font-size: 17px; font-weight: 700; color: white; }
+dialog.alert .message-area .body { color: var(--sn-text-2); }
+dialog.alert .response-area { padding: 22px; padding-top: 14px; border-spacing: 8px; }
+dialog.alert .response-area > button {
+  min-height: 0;
+  min-width: 0;
+  padding: 8px 18px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.09);
+  color: var(--sn-text);
+  font-weight: 600;
+  box-shadow: none;
+}
+dialog.alert .response-area > button:hover { background: rgba(255,255,255,0.14); }
+dialog.alert .response-area > button.suggested, dialog.alert .response-area > button.suggested-action { background: var(--sn-accent); color: #0b0b0c; }
+dialog.alert .response-area > button.suggested:hover, dialog.alert .response-area > button.suggested-action:hover { background: mix(var(--sn-accent), white, 0.15); }
+dialog.alert .response-area > button.destructive, dialog.alert .response-area > button.destructive-action { background: #c94a4a; color: white; }
+dialog.alert .response-area > button.destructive:hover, dialog.alert .response-area > button.destructive-action:hover { background: #d65a5a; }
+dialog.alert .response-area > button:disabled { opacity: 0.45; }
+dialog.alert entry.sn-dialog-entry {
+  min-height: 36px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.07);
+  box-shadow: none;
+  outline: none;
+}
+dialog.alert entry.sn-dialog-entry:focus-within { background: rgba(255,255,255,0.09); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); }
+
+/* ---------- M4: artist initials, lyrics ---------- */
+.sn-genre-tile.round { border-radius: 9999px; }
+.sn-initials { color: rgba(255,255,255,0.9); font-weight: 800; letter-spacing: 1px; }
+
+.sn-lyrics-wrap { background: var(--sn-panel); }
+.sn-lyrics-shade { background-image: linear-gradient(to bottom, alpha(var(--sn-tint), 0.55), alpha(#0b0b0c, 0.82) 70%); }
+.sn-panel.sn-lyrics-panel { background: transparent; }
+.sn-lyric-lines { padding: 18px 22px 0 22px; }
+.sn-lyric {
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: rgba(255,255,255,0.42);
+  padding: 6px 0;
+  transition: color 200ms;
+}
+.sn-lyric:hover { color: rgba(255,255,255,0.75); }
+.sn-lyric.past { color: rgba(255,255,255,0.3); }
+.sn-lyric.current { color: white; }
+.sn-lyric-plain { font-size: 15px; line-height: 1.5; color: rgba(255,255,255,0.86); padding: 18px 22px 24px 22px; }
+.sn-lyrics-source { font-size: 11px; color: rgba(255,255,255,0.45); margin: 8px 22px 12px 22px; }
+.sn-lyrics-offset { font-size: 11px; color: var(--sn-text-2); font-feature-settings: "tnum"; margin: 0 2px; }
+.sn-lyrics-icon { color: var(--sn-text-3); }
+paned.sn-panes > separator { min-height: 1px; background: var(--sn-divider); }
+.sn-settings switch:checked { background: var(--sn-accent); }
+.sn-settings switch:checked > slider { background: #0b0b0c; }
+.sn-settings progressbar > trough > progress { background: var(--sn-accent); border-color: transparent; }
+.sn-settings progressbar > trough { background: rgba(255,255,255,0.10); }
+.sn-settings row.sn-error-row .subtitle { color: #e0a84f; }
+
+/* ---------- queue panel ---------- */
+.sn-qhead.drop-below, .sn-qzone.drop-below { box-shadow: inset 0 -2px 0 0 var(--sn-accent); }
+.sn-qhead.drop-above, .sn-qzone.drop-above { box-shadow: inset 0 -2px 0 0 var(--sn-accent); }
+button.sn-qclear {
+  min-height: 0;
+  padding: 2px 8px;
+  margin: 0 4px 4px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sn-text-3);
+  background: none;
+  border-radius: 4px;
+}
+button.sn-qclear:hover { color: var(--sn-text); background: var(--sn-hover); }
+.sn-qzone {
+  margin: 4px 0;
+  padding: 10px 8px;
+  border: 1px dashed var(--sn-divider);
+  border-radius: 6px;
+}
+
+/* floating pill buttons over scrolled content (back to top, now playing) */
+button.sn-float {
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #2b2b31;
+  color: var(--sn-text);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+button.sn-float:hover { background: #36363d; }
+button.sn-float.round { padding: 8px; min-width: 0; min-height: 0; }
+
+/* menu items: an icon slot before every label (empty when there is no icon), smaller text */
+popover.sn-menu modelbutton { font-size: 12.5px; }
+popover.sn-menu modelbutton image.sn-menu-icon { color: var(--sn-text-2); margin: 0 10px 0 0; -gtk-icon-size: 16px; }
+popover.sn-menu modelbutton:hover image.sn-menu-icon { color: var(--sn-text); }
+/* Submenu title: the back arrow fills the icon column (16 px + 10 px), the label starts where
+   the other labels do. */
+popover.sn-menu modelbutton.title > label { margin-left: 7px; }
+/* Arranging playlists in the sidebar: a line where the dragged one will go. */
+button.sn-pl.drop-before { box-shadow: inset 0 2px 0 0 var(--sn-accent); }
+button.sn-pl.drop-after { box-shadow: inset 0 -2px 0 0 var(--sn-accent); }
+button.sn-pl.dragging { opacity: 0.45; }
+/* Info panel: analysis. */
+.sn-mood-chips { margin: 2px 0 8px 0; }
+.sn-mood-chips flowboxchild { padding: 0; min-width: 0; }
+button.sn-chip-btn.sn-mood { min-height: 24px; padding: 0 10px; font-size: 11.5px; }
+button.sn-chip-btn.sn-mood.off { color: var(--sn-text-3); text-decoration: line-through; background: transparent; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08); }
+.sn-similar { margin: 0 -8px; }
+button.sn-icon.sn-kv-head-btn { margin-top: 10px; }
+
+/* The note after a scan found new tracks. */
+.sn-toast-ok { color: var(--sn-ok); }
+
+/* ---------- cover view (the sleeve) ---------- */
+sn-coverview { color: white; }
+sn-coverview:focus:focus-visible { outline: none; }
+.sn-cv-title { font-size: 15px; font-weight: 700; color: rgba(255,255,255,0.92); }
+.sn-cv-sub { font-size: 12.5px; color: rgba(255,255,255,0.6); }
+button.sn-cv-btn { background: rgba(255,255,255,0.07); color: rgba(255,255,255,0.82); border-radius: 999px; padding: 4px 12px; min-height: 26px; font-size: 12.5px; box-shadow: none; }
+button.sn-cv-btn:hover { background: rgba(255,255,255,0.14); color: white; }
+button.sn-cv-btn:active { background: rgba(255,255,255,0.2); }
+.sn-sleeve { border-radius: 2px; }
+.sn-sleeve.ink-light label { color: rgba(255,255,255,0.9); }
+.sn-sleeve.ink-dark label { color: rgba(20,18,16,0.88); }
+.sn-sleeve .sn-sl-title { font-weight: 800; }
+.sn-sleeve .sn-sl-artist, .sn-sleeve .sn-sl-disc { font-weight: 600; opacity: 0.75; }
+.sn-sleeve .sn-sl-num, .sn-sleeve .sn-sl-dur, .sn-sleeve .sn-sl-foot, .sn-sleeve .sn-sl-credit, .sn-sleeve .sn-sl-more { opacity: 0.62; }
+.sn-sleeve .sn-sl-foot { font-weight: 600; }
+.sn-sleeve.ink-light .sn-sl-rule { min-height: 1px; background: rgba(255,255,255,0.28); }
+.sn-sleeve.ink-dark .sn-sl-rule { min-height: 1px; background: rgba(20,18,16,0.3); }
+.sn-sleeve .sn-sl-row.now .sn-sl-name { font-weight: 700; }
+.sn-sleeve .sn-sl-row.now .sn-sl-num { opacity: 0.9; }
+
+/* A cover that opens the cover view: dims a little on hover and shows what a click does. */
+.sn-cover-hover > .sn-cover { transition: filter 160ms ease-out; }
+.sn-cover-hover:hover > .sn-cover { filter: brightness(0.72); }
+.sn-cover-hover > .sn-cover-hint {
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+  color: white;
+  background: rgba(0,0,0,0.5);
+  border-radius: 9999px;
+  padding: 6px;
+  -gtk-icon-size: 14px;
+}
+.sn-cover-hover.big > .sn-cover-hint { padding: 12px; -gtk-icon-size: 20px; }
+.sn-cover-hover:hover > .sn-cover-hint { opacity: 1; }
+.sn-cover-hover.big:hover > .sn-cover { filter: brightness(0.82); }
+/* The way back to a list's own order, beside its filter. */
+button.sn-order-btn { margin-left: 2px; }
+
+/* ---------- first-run setup (welcome.rs) ---------- */
+.sn-welcome-page {
+  background-color: var(--sn-bg);
+  background-image: radial-gradient(ellipse 70% 55% at 50% 0%, alpha(var(--sn-accent), 0.09), transparent);
+}
+.sn-welcome { margin: 56px 32px; }
+.sn-welcome-icon { margin-bottom: 20px; }
+.sn-welcome-title { font-size: 32px; font-weight: 800; letter-spacing: -0.2px; color: white; }
+.sn-welcome-sub { margin-top: 8px; font-size: 14px; color: var(--sn-text-2); }
+.sn-welcome-steps { margin: 28px 0 32px 0; }
+.sn-welcome-step { color: var(--sn-text-3); font-weight: 600; }
+.sn-welcome-step-mark {
+  min-width: 22px;
+  min-height: 22px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(255,255,255,0.06);
+  -gtk-icon-size: 12px;
+}
+.sn-welcome-step.current { color: var(--sn-text); }
+.sn-welcome-step.current > .sn-welcome-step-mark { background: var(--sn-accent); color: #0b0b0c; }
+.sn-welcome-step.done { color: var(--sn-text-2); }
+.sn-welcome-step.done > .sn-welcome-step-mark { background: alpha(var(--sn-accent), 0.16); color: var(--sn-accent); }
+.sn-welcome-step-line { min-width: 32px; min-height: 1px; margin: 0 12px; background: rgba(255,255,255,0.12); }
+.sn-settings.sn-welcome-body { margin: 0; }
+.sn-welcome-footer { margin-top: 32px; }
+button.sn-welcome-skip {
+  all: unset;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--sn-text-2);
+}
+button.sn-welcome-skip:hover { background: var(--sn-hover); color: var(--sn-text); }
+button.sn-primary:disabled, button.sn-welcome-skip:disabled { opacity: 0.45; }
+.sn-welcome-ok { color: var(--sn-ok); }
+.sn-welcome-row-icon { color: var(--sn-text-2); }
+.sn-welcome-note { padding: 12px; color: var(--sn-text-2); }
+
+/* ---------- keyboard focus (M8) ----------
+   Most controls are restyled from scratch (`all: unset`), which drops Adwaita's focus ring. One
+   ring for everything the keyboard reaches, shown only once the keyboard is used
+   (:focus-visible). White at 85%: about 13:1 on the dark background (WCAG asks 3:1). Drawn
+   inside the widget, so a scrolled list or a clipped row never cuts it off. Only on the focus
+   itself (:focus; GTK marks what holds it :focus-visible too), and above `all: unset`. */
+*:focus:focus-visible { outline: 2px solid rgba(255,255,255,0.85); outline-offset: -2px; }
+/* Text fields show their focus with their own background and border. */
+text:focus:focus-visible { outline: none; }
+/* A track row: its own rounded box carries the ring (the list row itself is full width). */
+listview.sn-page > row:focus:focus-visible { outline: none; }
+listview.sn-page > row:focus:focus-visible .sn-trow { box-shadow: inset 0 0 0 2px rgba(255,255,255,0.85); }
+listview.sn-page > row:focus:focus-visible .sn-hover-play { opacity: 1; }
+/* A section title, or a hint (an item with nothing else in it to focus). */
+listview.sn-page > row:focus:focus-visible .sn-section-title { outline: 2px solid rgba(255,255,255,0.85); outline-offset: 6px; border-radius: 4px; }
+listview.sn-page > row:focus:focus-visible > .sn-focus-item { box-shadow: inset 0 0 0 2px rgba(255,255,255,0.85); border-radius: 6px; }
+/* A card: the ring, what hovering shows (its Play button), and its title underlined, which
+   shows even on a white cover. */
+.sn-card:focus:focus-visible { border-radius: 8px; }
+.sn-card:focus:focus-visible button.sn-card-play { opacity: 1; }
+.sn-card:focus:focus-visible .sn-card-title { text-decoration: underline; }
+/* Links: the player bar's title and artist, a search's top result. */
+label:focus:focus-visible { outline-offset: 1px; border-radius: 3px; }

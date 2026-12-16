@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 ahmuro -->
+<component type="desktop-application">
+  <id>io.github.ahmuro.Vinile</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Vinile</name>
+  <summary>Play your music folder, bit-perfect</summary>
+  <description>
+    <p>
+      Vinile is a player for the music you keep on your own computer. It plays your music
+      folder bit-perfectly through PipeWire, and listens to how your music sounds to make
+      radios and mixes from your own collection.
+    </p>
+    <p>
+      It never changes your music files: everything it learns about your listening stays in
+      its own data folder, and your playlists stay plain .m3u8 files.
+    </p>
+    <ul>
+      <li>Albums, artists, genres and playlists from your folder, kept up to date as files change</li>
+      <li>Gapless playback at each file's own sample rate, with a bit-perfect check</li>
+      <li>Radios, daily mixes and similar tracks made from the sound of the music</li>
+      <li>Synced lyrics, artist pictures, and scrobbling to Last.fm, Libre.fm and ListenBrainz</li>
+      <li>Insights into your collection and your listening, and backups of your history</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.ahmuro.Vinile.desktop</launchable>
+  <provides>
+    <binary>vinile</binary>
+  </provides>
+
+  <developer id="io.github.ahmuro">
+    <name>ahmuro</name>
+  </developer>
+  <url type="homepage">https://github.com/ahmuro/vinile</url>
+  <url type="bugtracker">https://github.com/ahmuro/vinile/issues</url>
+  <url type="vcs-browser">https://github.com/ahmuro/vinile</url>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>player</keyword>
+    <keyword>library</keyword>
+    <keyword>playlist</keyword>
+    <keyword>vinyl</keyword>
+    <keyword>bit-perfect</keyword>
+    <keyword>scrobble</keyword>
+  </keywords>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#c9d3ff</color>
+    <color type="primary" scheme_preference="dark">#23232b</color>
+  </branding>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-13">
+      <description>
+        <p>The first packaged version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

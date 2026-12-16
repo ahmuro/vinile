@@ -1,0 +1,30 @@
+[package]
+name = "vinile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+gtk = { package = "gtk4", version = "0.11", features = ["v4_20"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
+lofty = "0.25"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+vinile-library = { path = "../library" }
+vinile-playlists = { path = "../playlists" }
+vinile-playback = { path = "../playback" }
+mpris-server = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+nucleo-matcher = "0.3"
+deunicode = "1"
+crossbeam-channel = "0.5"
+vinile-online = { path = "../online" }
+vinile-analysis = { path = "../analysis" }
+vinile-radio = { path = "../radio" }
+libc = "0.2"
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
+futures-lite = "2"
+async-channel = "2"

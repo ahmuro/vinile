@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Vinile's app icon: a record seen from above, with the app's periwinkle label. -->
+  <defs>
+    <radialGradient id="disc" cx="0.5" cy="0.42" r="0.6">
+      <stop offset="0" stop-color="#2c2c36"/>
+      <stop offset="1" stop-color="#111115"/>
+    </radialGradient>
+    <linearGradient id="label" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b4c4ff"/>
+      <stop offset="1" stop-color="#8aa0f5"/>
+    </linearGradient>
+  </defs>
+  <!-- the edge, seen below the face -->
+  <circle cx="64" cy="66" r="56" fill="#060608"/>
+  <circle cx="64" cy="62" r="56" fill="url(#disc)"/>
+  <!-- grooves -->
+  <g fill="none" stroke="#fff" stroke-opacity="0.07" stroke-width="1">
+    <circle cx="64" cy="62" r="51.5"/>
+    <circle cx="64" cy="62" r="47.3"/>
+    <circle cx="64" cy="62" r="43.1"/>
+    <circle cx="64" cy="62" r="38.9"/>
+    <circle cx="64" cy="62" r="34.7"/>
+    <circle cx="64" cy="62" r="30.5"/>
+    <circle cx="64" cy="62" r="26.3"/>
+  </g>
+  <!-- light caught by the grooves -->
+  <path d="M64 62L82.81 10.32A55 55 0 0 1 107.34 28.14Z" fill="#fff" opacity="0.10"/>
+  <path d="M64 62L45.19 113.68A55 55 0 0 1 20.66 95.86Z" fill="#fff" opacity="0.06"/>
+  <!-- rim, so the disc keeps its outline on dark panels -->
+  <circle cx="64" cy="62" r="55.25" fill="none" stroke="#fff" stroke-opacity="0.16" stroke-width="1.5"/>
+  <!-- label and spindle hole -->
+  <circle cx="64" cy="62" r="20.2" fill="url(#label)"/>
+  <circle cx="64" cy="62" r="14.1" fill="none" stroke="#0b0b0c" stroke-opacity="0.18" stroke-width="1"/>
+  <circle cx="64" cy="62" r="3.4" fill="#0b0b0c"/>
+</svg>

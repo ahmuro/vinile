@@ -1,0 +1,16 @@
+[package]
+name = "vinile-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs Vinile's audio analysis network on the graphics card (a helper process)"
+
+[[bin]]
+name = "vinile-gpu"
+path = "src/main.rs"
+
+[dependencies]
+burn = { version = "0.22", default-features = false, features = ["std", "vulkan", "fusion", "autotune", "persistence", "cubecl", "store"] }
+tract-onnx = "0.23"
+libc = "0.2"
+vinile-gpu-protocol = { path = "../gpu-protocol" }
