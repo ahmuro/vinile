@@ -25,17 +25,17 @@ Building, testing, and checking changes without touching your real music, histor
 
 ## Packages
 
-`packaging/` builds packages from the checkout it's in, at its committed HEAD (how to install them is in the [README](../README.md#install-a-package)).
+`packaging/` builds packages from GitHub: the latest commit on `main` unless told otherwise. Each file works on its own, without a clone (how to install them is in the [README](../README.md#install-a-package)).
 
-- **`packaging/arch/PKGBUILD`:** `vinile-git` and `vinile-gpu-git`, versioned `<Cargo version>.r<commits>.g<hash>`.
+- **`packaging/arch/PKGBUILD`:** `vinile-git` and `vinile-gpu-git`, versioned `<Cargo version>.r<commits>.g<hash>` by `pkgver()`. makepkg writes that version back into the file, so build from a copy, not in the clone.
   - Follows Arch's Rust guidelines: `cargo fetch --locked` in `prepare`, `--frozen` builds, and the workspace's tests in `check`. The helper goes in `/usr/lib/vinile/`.
-  - `VINILE_REPO=<checkout>` builds another checkout. makepkg's output (`src/`, `pkg/`, the git mirror `vinile/`, the packages) is ignored by git.
-- **`packaging/fedora/vinile.spec`** with **`build-rpm.sh`:** the script makes the source tarball (`git archive`) and a `cargo vendor` tarball, then runs `rpmbuild` with `_topdir` in `packaging/fedora/out/`.
+  - `VINILE_GIT=file:///path/to/clone` builds that clone's current branch instead of GitHub. makepkg's output (`src/`, `pkg/`, the git mirror `vinile/`, the packages) is ignored by git, should it run in `packaging/arch/`.
+- **`packaging/fedora/vinile.spec`** with **`build-rpm.sh`:** the script clones the repository (`VINILE_GIT`, default GitHub) at `VINILE_REF` (default `main`). It makes the source tarball as GitHub serves it for that commit (`vinile-<commit>/`, the spec's `Source0`) and a `cargo vendor` tarball, then runs `rpmbuild` with the spec from the same commit and `_topdir` in `./vinile-rpm/`.
   - The spec uses Fedora's macros for vendored crates (`%cargo_prep -v vendor`, `%cargo_build`, `%cargo_license`, `%cargo_vendor_manifest`).
   - The release is `0.<commits>.git<hash>`, so each newer commit is an upgrade. Arguments to the script go to `rpmbuild`, such as `--without check` to skip the tests.
   - Its `License:` lists the crates' licences. When the dependencies change, refresh it from what `%cargo_license_summary` prints in the build log.
   - **Memory:** Fedora's build settings (one codegen unit, full debug info) make each program's last compile step take 9 GB or more. So the spec runs one job per 4 GB of memory (`%constrain_build -m 4096`), and `%check` runs the tests without building the example programs (`--tests`). On 16 threads and 32 GB it takes about 22 minutes.
-  - **Not on Fedora:** build in a Podman container (checked on 2026-12-14 with Fedora 45). The image holds the build dependencies; the build runs in a clone of your checkout, whose `packaging/fedora/out/RPMS/` gets the packages. The memory cap keeps a runaway build off your desktop.
+  - **Not on Fedora:** build in a Podman container (checked with Fedora 45). The image holds the build dependencies, and the packages land in `.dev-data/fedora/vinile-rpm/RPMS/`. The memory cap keeps a runaway build off your desktop. For commits not on GitHub yet, add `-v <clone>:/src:ro -e VINILE_GIT=/src`.
     ```sh
     podman build -t vinile-fedora-build:45 -f - packaging/fedora <<'EOF'
     FROM registry.fedoraproject.org/fedora:45
@@ -44,15 +44,15 @@ Building, testing, and checking changes without touching your real music, histor
     RUN dnf -y builddep /tmp/vinile.spec
     EOF
     mkdir -p .dev-data/fedora
-    podman run --rm --memory 24g --memory-swap 28g -v "$PWD":/repo:ro -v "$PWD/.dev-data/fedora":/work \
-      vinile-fedora-build:45 sh -c 'rm -rf /work/vinile && git clone -q --no-hardlinks /repo /work/vinile && /work/vinile/packaging/fedora/build-rpm.sh'
+    podman run --rm --memory 24g --memory-swap 28g -v "$PWD/packaging/fedora":/pkg:ro -v "$PWD/.dev-data/fedora":/work -w /work \
+      vinile-fedora-build:45 /pkg/build-rpm.sh
     ```
-- **`packaging/flatpak/io.github.ahmuro.Vinile.yml`:** a Flatpak on the GNOME runtime, built from the clone (`flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.ahmuro.Vinile.yml`; its steps were checked by hand with `flatpak build`, the file itself hasn't been through flatpak-builder yet). It needs the Rust and LLVM SDK extensions: the SDK has no libclang, which the PipeWire bindings need.
+- **`packaging/flatpak/io.github.ahmuro.Vinile.yml`:** a Flatpak on the GNOME runtime, built from GitHub's `main` (`flatpak-builder --user --install --force-clean build-dir io.github.ahmuro.Vinile.yml`; its steps were checked by hand with `flatpak build`, the file itself hasn't been through flatpak-builder yet). It needs the Rust and LLVM SDK extensions: the SDK has no libclang, which the PipeWire bindings need.
   - **In a sandbox** (Vinile checks for `/.flatpak-info`), its PipeWire connection says `media.category = Manager`: PipeWire's session manager otherwise gives a sandboxed app only read rights on the sound card, and the volume slider sets the card's volume. Closing the window while playing asks the Background portal.
   - **Different from the packages:** data lives in `~/.var/app/io.github.ahmuro.Vinile/`, so a Flatpak starts fresh (the Welcome page's restore brings a backup over). Secrets go to oo7's file keyring through the Secret portal. Global shortcuts and notifications go through the portals under the sandbox's app id. The Flatpak and an installed Vinile share the app id, so whichever starts second opens the first.
   - **Checked** (GNOME 51 runtime): the self-test, the GPU helper on the runtime's Mesa, the music folder through `--filesystem=xdg-music`, device volume, playing on in the background, and pausing on unplug.
   - **Not ready for Flathub:** the build downloads the crates (Flathub builds offline, from a `cargo-sources.json` made by flatpak-cargo-generator), it needs a release to build from and screenshots, and the reviewers would want the reasons for `xdg-music` read-write (playlists) and the `Manager` category (device volume, for bit-perfect playback).
-- **Changes not yet committed:** to try them in a package, clone the checkout into a scratch folder, apply the diff there (`git diff | git -C <clone> apply`), commit in the clone and build from it.
+- **Changes not on GitHub yet:** the builds only take commits. Commit the changes (in a scratch clone, if they aren't ready: `git diff HEAD | git -C <clone> apply`, then commit there) and point the build at that clone: `VINILE_GIT` for the PKGBUILD (as a `file://` URL) and for `build-rpm.sh`, and `path:` instead of `url:` and `branch:` in the Flatpak manifest.
 
 ## Tests
 

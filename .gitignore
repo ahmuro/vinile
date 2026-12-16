@@ -23,6 +23,6 @@
 /packaging/arch/vinile/
 /packaging/arch/*.pkg.tar.*
 /packaging/arch/*.log
-/packaging/fedora/out/
+vinile-rpm/
 /build-dir/
 /.flatpak-builder/

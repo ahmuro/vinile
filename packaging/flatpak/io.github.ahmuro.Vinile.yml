@@ -1,8 +1,12 @@
 # Vinile as a Flatpak; see docs/development.md (Packages).
-# Builds the git checkout this file is in, at its committed HEAD.
+# Builds the latest commit on GitHub's main branch. This file is all it takes:
 #
+#   curl -LO https://raw.githubusercontent.com/ahmuro/vinile/main/packaging/flatpak/io.github.ahmuro.Vinile.yml
 #   flatpak-builder --user --install --install-deps-from=flathub --force-clean build-dir \
-#     packaging/flatpak/io.github.ahmuro.Vinile.yml
+#     io.github.ahmuro.Vinile.yml
+#
+# To try commits that aren't on GitHub yet, replace the source's `url` and `branch` (at the
+# end) with `path: ../..`: the clone this file is in, as committed.
 #
 # The same steps were run by hand with `flatpak build` and worked; this file itself hasn't
 # been through flatpak-builder yet.
@@ -64,4 +68,5 @@ modules:
         -t /app/share/icons/hicolor/symbolic/apps
     sources:
       - type: git
-        path: ../..
+        url: https://github.com/ahmuro/vinile.git
+        branch: main

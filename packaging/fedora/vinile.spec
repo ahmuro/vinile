@@ -1,14 +1,15 @@
-# Vinile for Fedora 43 or later (GTK 4.20 and libadwaita 1.8 are needed), built from a git
-# checkout with its Rust dependencies vendored, so the build itself is offline. Don't call
-# rpmbuild on this file directly: packaging/fedora/build-rpm.sh makes both source tarballs
-# from the checkout's committed HEAD and passes `commits` and `shortcommit`.
+# Vinile for Fedora 43 or later (GTK 4.20 and libadwaita 1.8 are needed): a snapshot of a
+# commit on GitHub, with its Rust dependencies vendored, so the build itself is offline. Don't
+# call rpmbuild on this file directly: packaging/fedora/build-rpm.sh makes both source tarballs
+# from the commit and passes `commit` and `commits`.
 
 %global appid io.github.ahmuro.Vinile
 # LTO for the C parts (ring, SQLite, libspa) gives GCC bytecode to Rust's linker, which can't
 # read it (on Arch the link fails). The release profile's own LTO still applies.
 %global _lto_cflags %{nil}
+%{!?commit:%global commit 0000000000000000000000000000000000000000}
+%global shortcommit %(c=%{commit}; echo ${c:0:7})
 %{!?commits:%global commits 0}
-%{!?shortcommit:%global shortcommit 0000000}
 # The tests run by default; `build-rpm.sh --without check` skips them.
 %bcond check 1
 
@@ -48,7 +49,8 @@ License:        %{shrink:
     (0BSD OR MIT OR Apache-2.0)
 }
 URL:            https://github.com/ahmuro/vinile
-Source0:        vinile-%{shortcommit}.tar.gz
+Source0:        %{url}/archive/%{commit}/vinile-%{shortcommit}.tar.gz
+# The crates from Cargo.lock (`cargo vendor`), made by build-rpm.sh.
 Source1:        vinile-%{shortcommit}-vendor.tar.xz
 
 ExclusiveArch:  %{rust_arches}
@@ -104,7 +106,7 @@ through Vulkan, much faster than on the processor. Vinile uses it when it is
 installed and a Vulkan driver works; otherwise analysis runs on the processor.
 
 %prep
-%autosetup -n vinile-%{shortcommit} -a1
+%autosetup -n vinile-%{commit} -a1
 %cargo_prep -v vendor
 
 %build

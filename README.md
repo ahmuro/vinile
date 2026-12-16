@@ -66,10 +66,24 @@ The music folder can also be changed in Settings → Library (it applies after a
 
 ## Install a package
 
-Both build from the git clone they're in, at its committed HEAD (uncommitted changes aren't included). Each makes two packages: `vinile`, and `vinile-gpu` for analysis on the graphics card (optional, about 120 MB installed).
+Both build the latest commit on GitHub, with no clone needed: download a file or two into an empty folder and build there. Each makes two packages: `vinile`, and `vinile-gpu` for analysis on the graphics card (optional, about 120 MB installed). To update, build again.
 
-- **Arch / CachyOS:** `cd packaging/arch && makepkg -si` (needs `base-devel`). It makes `vinile-git` and `vinile-gpu-git`, with the helper in `/usr/lib/vinile/`; `-si` installs both, or install `vinile-git` alone with `pacman -U`.
-- **Fedora 43 or later:** once, `sudo dnf install rpm-build cargo-rpm-macros` and `sudo dnf builddep packaging/fedora/vinile.spec`; then `packaging/fedora/build-rpm.sh`, and `sudo dnf install` the RPMs it lists. The dependencies are vendored first, so the build itself is offline. The helper goes in `/usr/libexec/vinile/`.
+- **Arch / CachyOS** (needs `base-devel`):
+  ```sh
+  curl -LO https://raw.githubusercontent.com/ahmuro/vinile/main/packaging/arch/PKGBUILD
+  makepkg -si
+  ```
+  It makes `vinile-git` and `vinile-gpu-git`, with the helper in `/usr/lib/vinile/`. `-si` installs both; or leave out `-si` and install `vinile-git` alone with `pacman -U`.
+- **Fedora 43 or later:**
+  ```sh
+  sudo dnf install rpm-build cargo-rpm-macros git-core
+  curl -LO https://raw.githubusercontent.com/ahmuro/vinile/main/packaging/fedora/vinile.spec
+  curl -LO https://raw.githubusercontent.com/ahmuro/vinile/main/packaging/fedora/build-rpm.sh
+  sudo dnf builddep vinile.spec
+  bash build-rpm.sh
+  sudo dnf install vinile-rpm/RPMS/x86_64/vinile-[0-9]*.rpm vinile-rpm/RPMS/x86_64/vinile-gpu-[0-9]*.rpm
+  ```
+  The Rust dependencies are downloaded first, so the build itself is offline. It takes about 20 minutes on a fast machine. The helper goes in `/usr/libexec/vinile/`; leave out the `vinile-gpu` file to go without it.
 
 A package installs `/usr/bin/vinile`, the launcher entry, the AppStream metadata and the app icons. Your settings and data stay in the folders below, as when running from the build folder.
 

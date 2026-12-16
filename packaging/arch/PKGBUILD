@@ -1,22 +1,19 @@
-# Vinile for Arch Linux and CachyOS, built from the git checkout this file is in: its
-# committed HEAD (uncommitted changes aren't included). Two packages: the app, and the
-# optional helper that runs audio analysis on the graphics card.
+# Vinile for Arch Linux and CachyOS, built from the latest commit on GitHub. Two packages:
+# the app, and the optional helper that runs audio analysis on the graphics card.
 #
-#   cd packaging/arch && makepkg -si
+# This file is all it takes: put it in an empty folder and run makepkg there.
 #
-# To build another checkout or clone: VINILE_REPO=/path/to/vinile makepkg -si
-
-_repo=${VINILE_REPO:-$(git -C "$startdir" rev-parse --show-toplevel 2>/dev/null)}
-_commit=$(git -C "$_repo" rev-parse HEAD)
+#   curl -LO https://raw.githubusercontent.com/ahmuro/vinile/main/packaging/arch/PKGBUILD
+#   makepkg -si
+#
+# makepkg writes the version it built into pkgver below, so in a clone of the repository run
+# it from a copy of this file, not from here. To try commits that aren't on GitHub yet:
+# VINILE_GIT=file:///path/to/clone makepkg -si (the clone's current branch, as committed).
 
 pkgbase=vinile-git
 pkgname=(vinile-git vinile-gpu-git)
-# <Cargo.toml's version>.r<commits>.g<hash>, worked out here: makepkg writes what a pkgver()
-# function returns back into this file, which would leave the checkout changed by each build.
-pkgver=$(printf '%s.r%s.g%s' \
-  "$(git -C "$_repo" show "$_commit:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n1)" \
-  "$(git -C "$_repo" rev-list --count "$_commit")" \
-  "$(git -C "$_repo" rev-parse --short=7 "$_commit")")
+# <Cargo.toml's version>.r<commits>.g<hash>, from pkgver() below.
+pkgver=0.1.0.r1.g320ee0f
 pkgrel=1
 pkgdesc='Play your music folder, bit-perfect: a local music player with radios and mixes'
 arch=(x86_64)
@@ -26,8 +23,16 @@ makedepends=(cargo clang git glib2 gtk4 libadwaita pipewire pkgconf)
 # makepkg's LTO turns the C parts (ring, SQLite, libspa) into GCC bytecode, which Rust's
 # linker can't read. The release profile's own LTO still applies.
 options=(!lto)
-source=("vinile::git+file://$_repo#commit=$_commit")
+source=("vinile::git+${VINILE_GIT:-https://github.com/ahmuro/vinile.git}")
 sha256sums=(SKIP)
+
+pkgver() {
+  cd vinile
+  printf '%s.r%s.g%s' \
+    "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)" \
+    "$(git rev-list --count HEAD)" \
+    "$(git rev-parse --short=7 HEAD)"
+}
 
 prepare() {
   cd vinile
