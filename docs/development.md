@@ -59,6 +59,7 @@ Building, testing, and checking changes without touching your real music, histor
 - **Unit tests** in most crates. The queue (`vinile-playback`), playlists, radio, the cover view's layout and textures, and the library's models are pure logic and covered directly.
 - **Library integration tests** (`crates/library/tests/library.rs`) run against `sample-tracks/`: 26 real files covering the tag cases listed in [design.md](design.md#testing-approach).
   - The folder is copyrighted material and stays out of git; tests that need it are skipped without it.
+  - Tests of what happens when something can't be written make their own small WAV files, so they always run.
   - Tests copy what they change into temporary folders.
   - One test hashes every sample file before and after a full scan.
 - **Replacement tests** make FLAC versions of sample MP3s with `ffmpeg`, and are skipped when it isn't installed.
@@ -73,7 +74,7 @@ The app reads real things: the music folder, the keyring, the sound server. Foll
    - Start the silent sink: `target/release/examples/null_sink &`. It creates `vinile-check-sink` and disappears when the process ends.
    - Pass `--output-target vinile-check-sink`.
    - Stop it with `pkill -x null_sink`. Never use `pkill -f`, which matches the shell running it.
-3. **The self-test writes playlists and audio files**, so it runs only with an explicit `--music` folder that isn't your library (Vinile refuses otherwise). Make it a scratch copy of `sample-tracks/`.
+3. **The self-test writes playlists and audio files**, so it runs only with an explicit `--music` folder that isn't your library (Vinile refuses otherwise). Make it a scratch copy of `sample-tracks/`. Use a new `--data-dir` each time as well: the history a run leaves behind makes the replacement and duplicate checks of the next one fail.
 4. **Profiles that read your real music folder** must have, in `config/settings.json`:
    - `"auto_repair_playlists": false` (rename repair would rewrite real playlists);
    - `"scrobble": false` and `"now_playing": false`;

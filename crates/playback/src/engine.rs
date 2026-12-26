@@ -25,6 +25,8 @@ use crate::queue::{Queue, QueueItem, Repeat, Slot};
 
 /// Seconds of audio buffered ahead of the device.
 const RING_SECS: f64 = 3.0;
+/// At most this much of it: 7.1 at 384 kHz still gets nearly all of [`RING_SECS`].
+const RING_MAX: usize = 32 << 20;
 /// "Previous" restarts the current track when it has played longer than this.
 const PREVIOUS_RESTARTS_AFTER: f64 = 3.0;
 
@@ -771,7 +773,7 @@ impl Engine {
                 return;
             }
         let frame_bytes = spec.frame_bytes();
-        let cap = ((spec.rate as f64 * RING_SECS) as usize * frame_bytes).next_power_of_two();
+        let cap = ((spec.rate as f64 * RING_SECS) as usize * frame_bytes).next_power_of_two().min(RING_MAX);
         let (writer, reader, shared) = pcm::transport(cap, frame_bytes as u32);
         self.output.send(OutputCmd::Open { spec, reader });
         self.transport = Some(Transport { writer, shared, spec });

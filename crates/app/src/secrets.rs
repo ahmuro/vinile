@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 const APP: &str = "io.github.ahmuro.Vinile";
 /// The app's id before the rename; its keyring entries are moved over.
@@ -112,7 +113,13 @@ impl Secrets {
         {
             return Some(v);
         }
-        self.read_file().remove(name)
+        match self.read_file() {
+            Ok(mut f) => f.remove(name),
+            Err(e) => {
+                tracing::warn!("{e:#}");
+                None
+            }
+        }
     }
 
     pub fn set(&self, name: &str, value: &str) -> anyhow::Result<()> {
@@ -122,17 +129,17 @@ impl Secrets {
                 // An entry under the old name would only be read if this one went away.
                 let _ = k.remove(OLD_APP, name);
                 // Never leave a copy in the file once the keyring holds it.
-                let mut f = self.read_file();
-                if f.remove(name).is_some() {
-                    self.write_file(&f)?;
+                if let Err(e) = self.change_file(|f| f.remove(name).is_some()) {
+                    tracing::warn!("{name} is in the keyring now, but the file could not be cleared of it: {e:#}");
                 }
                 Ok(())
             }
             Err(e) => {
                 tracing::warn!("no keyring ({e:#}); keeping {name} in {}", self.file.display());
-                let mut f = self.read_file();
-                f.insert(name.to_string(), value.to_string());
-                self.write_file(&f)
+                self.change_file(|f| {
+                    f.insert(name.to_string(), value.to_string());
+                    true
+                })
             }
         }
     }
@@ -143,14 +150,30 @@ impl Secrets {
             let _ = k.remove(APP, name);
             let _ = k.remove(OLD_APP, name);
         }
-        let mut f = self.read_file();
-        if f.remove(name).is_some() {
-            let _ = self.write_file(&f);
+        if let Err(e) = self.change_file(|f| f.remove(name).is_some()) {
+            tracing::warn!("{name} is still in {}: {e:#}", self.file.display());
         }
     }
 
-    fn read_file(&self) -> HashMap<String, String> {
-        std::fs::read(&self.file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    /// Read the file, change it (`f` says whether it did) and write it back. One at a time:
+    /// the pictures and the scrobbling threads both keep secrets there, and each would write
+    /// back the file without what the other just added.
+    fn change_file(&self, f: impl FnOnce(&mut HashMap<String, String>) -> bool) -> anyhow::Result<()> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut m = self.read_file()?;
+        if f(&mut m) { self.write_file(&m) } else { Ok(()) }
+    }
+
+    /// An error when the file is there but can't be read: taking it for empty, the next change
+    /// would write it back without the secrets in it.
+    fn read_file(&self) -> anyhow::Result<HashMap<String, String>> {
+        use anyhow::Context;
+        match std::fs::read(&self.file) {
+            Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{} is damaged", self.file.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) => Err(e).with_context(|| format!("{} can't be read", self.file.display())),
+        }
     }
 
     fn write_file(&self, m: &HashMap<String, String>) -> anyhow::Result<()> {
@@ -205,6 +228,31 @@ mod tests {
             self.0.borrow_mut().remove(&(app.into(), name.into()));
             Ok(())
         }
+    }
+
+    #[test]
+    fn two_threads_keep_secrets_in_the_file_at_once() {
+        let dir = std::env::temp_dir().join(format!("vinile-secrets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // One each, as the pictures and the scrobbling threads have.
+        let all = [Secrets::new(dir.clone()), Secrets::new(dir.clone())];
+        std::thread::scope(|s| {
+            for (w, secrets) in all.iter().enumerate() {
+                s.spawn(move || {
+                    for i in 0..20 {
+                        secrets.change_file(|f| f.insert(format!("{w}-{i}"), "x".into()).is_none()).unwrap();
+                    }
+                });
+            }
+        });
+        let kept = all[0].read_file().unwrap().len();
+        // A file that can't be made out is left as it is, not written over.
+        std::fs::write(&all[0].file, b"{\"lastfm-key\": \"abc").unwrap();
+        let refused = all[0].change_file(|f| f.insert("new".into(), "x".into()).is_none()).is_err();
+        let left = std::fs::read(&all[0].file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, 40);
+        assert!(refused && left.ends_with(b"abc"));
     }
 
     #[test]

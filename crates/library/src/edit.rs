@@ -60,7 +60,7 @@ fn locate(pl: &Playlist, r: &EntryRef, taken: &HashSet<usize>) -> Option<usize> 
 
 impl Library {
     fn playlist_file(&self, id: i64) -> anyhow::Result<(String, PathBuf)> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let rel: String = conn
             .query_row("SELECT path FROM playlists WHERE id = ?1", [id], |r| r.get(0))
             .map_err(|_| EditError::Gone)?;
@@ -71,7 +71,7 @@ impl Library {
     /// New entries (in the playlist's own style) for these tracks.
     fn entries_for(&self, pl: &Playlist, tracks: &[i64], dir: &std::path::Path) -> anyhow::Result<Vec<Entry>> {
         let style = pl.style();
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let mut q = conn.prepare(
             "SELECT t.path, t.title, t.artist_display, COALESCE(a.title, ''), t.duration_ms
              FROM tracks t LEFT JOIN albums a ON a.id = t.album_id WHERE t.id = ?1",
@@ -97,6 +97,7 @@ impl Library {
     /// Re-read, change, write back, refresh the mirror.
     fn edit_file(&self, id: i64, f: impl FnOnce(&mut Playlist, &std::path::Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let (_, abs) = self.playlist_file(id)?;
+        let files = self.playlist_files();
         let bytes = std::fs::read(&abs).map_err(|_| EditError::Gone)?;
         let mut pl = Playlist::parse(&bytes);
         let dir = abs.parent().unwrap_or(&self.root).to_path_buf();
@@ -104,6 +105,7 @@ impl Library {
         let out = pl.to_bytes();
         if out != bytes {
             write_atomic(&abs, &out)?;
+            drop(files);
             self.apply(std::slice::from_ref(&abs), false)?;
         }
         Ok(())
@@ -122,7 +124,7 @@ impl Library {
         pl.entries.extend(entries);
         write_atomic(&abs, &pl.to_bytes())?;
         self.apply(std::slice::from_ref(&abs), false)?;
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         Ok(conn.query_row("SELECT id FROM playlists WHERE path = ?1", [&name], |r| r.get(0))?)
     }
 
@@ -203,12 +205,13 @@ impl Library {
         let dir = old_abs.parent().unwrap_or(&self.root).to_path_buf();
         let new_abs = dir.join(&name);
         let new_rel = self.rel(&new_abs).ok_or(EditError::Gone)?;
+        let _files = self.playlist_files();
         let bytes = std::fs::read(&old_abs).map_err(|_| EditError::Gone)?;
         let mut pl = Playlist::parse(&bytes);
         pl.set_title(title);
         let out = pl.to_bytes();
         // Hold the DB while the files change, so the watcher cannot see a half-done rename.
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         if new_abs != old_abs {
             if new_abs.exists() {
                 return Err(EditError::Exists(title.to_string()).into());

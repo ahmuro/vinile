@@ -2,11 +2,14 @@
 
 use std::path::Path;
 
-use lofty::file::FileType;
+use lofty::error::FileParseError;
+use lofty::file::{FileType, TaggedFile};
 use lofty::picture::PictureType;
 use lofty::prelude::*;
+use lofty::probe::Probe;
 use lofty::tag::Tag;
 
+use crate::id3;
 use crate::model::{self, Credit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,17 +55,36 @@ pub struct TrackMeta {
     pub cover: Option<Vec<u8>>,
 }
 
+/// Every read of a file's tags goes through here: `lofty::read_from_path`, except that the
+/// tags take a limited amount of memory, whatever the file says (see [`id3`]).
+pub fn open(path: &Path) -> Result<TaggedFile, FileParseError> {
+    let refused = if id3::is_oversized(path)? {
+        None
+    } else {
+        match lofty::read_from_path(path) {
+            Ok(t) => return Ok(t),
+            // For a compressed frame, maybe.
+            Err(e) => Some(e),
+        }
+    };
+    match (id3::Plain::open(path)?, FileType::from_path(path), refused) {
+        (Some(plain), Some(ty), _) => Probe::with_file_type(plain, ty).read(),
+        (_, _, Some(e)) => Err(e),
+        _ => Err(std::io::Error::other("its tags are too large").into()),
+    }
+}
+
 /// The front cover embedded in a file, at its full size (the cover view). The file is only
 /// read.
 pub fn cover(path: &Path) -> Option<Vec<u8>> {
-    let tagged = lofty::read_from_path(path).ok()?;
+    let tagged = open(path).ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let pics = tag.pictures();
     pics.iter().find(|p| p.pic_type() == PictureType::CoverFront).or_else(|| pics.first()).map(|p| p.data().to_vec())
 }
 
-pub fn read(path: &Path) -> Result<TrackMeta, lofty::error::FileParseError> {
-    let tagged = lofty::read_from_path(path)?;
+pub fn read(path: &Path) -> Result<TrackMeta, FileParseError> {
+    let tagged = open(path)?;
     let props = tagged.properties();
     let (codec, lossless) = match tagged.file_type() {
         FileType::Flac => ("FLAC", true),
@@ -250,7 +272,7 @@ fn fill_from_raw_mp4(m: &mut TrackMeta, raw: &crate::mp4::Ilst, stem: &str) {
 /// Read when needed, never stored: the file stays the source.
 pub fn read_lyrics(path: &Path) -> Option<String> {
     use lofty::prelude::*;
-    let text = lofty::read_from_path(path).ok().and_then(|f| {
+    let text = open(path).ok().and_then(|f| {
         let tag = f.primary_tag().or_else(|| f.first_tag())?;
         tag.get_string(ItemKey::Lyrics).or_else(|| tag.get_string(ItemKey::UnsyncLyrics)).map(str::to_string)
     });

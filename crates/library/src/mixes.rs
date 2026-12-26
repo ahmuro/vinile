@@ -69,7 +69,7 @@ impl Library {
             return Ok(());
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        let mut conn = self.writer.lock().unwrap();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         {
             let mut q = tx.prepare(
@@ -85,7 +85,7 @@ impl Library {
 
     /// Take a track out of a kept mix ("not this mood" from a mood mix).
     pub fn remove_from_mix(&self, id: &str, track_id: i64) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let tracks: Option<String> = conn.query_row("SELECT tracks FROM mixes WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         if let Some(t) = tracks {
             let kept: Vec<i64> = parse_ids(&t).into_iter().filter(|&x| x != track_id).collect();
@@ -97,7 +97,7 @@ impl Library {
     /// Drop every kept mix, so all are made afresh (after a history import changed what they
     /// are based on).
     pub fn forget_mixes(&self) -> anyhow::Result<()> {
-        self.writer.lock().unwrap().execute("DELETE FROM mixes", [])?;
+        self.writer().execute("DELETE FROM mixes", [])?;
         Ok(())
     }
 
@@ -142,7 +142,7 @@ impl Library {
     }
 
     pub fn save_resume_point(&self, p: &ResumePoint) -> anyhow::Result<()> {
-        self.writer.lock().unwrap().execute(
+        self.writer().execute(
             "INSERT OR REPLACE INTO resume(context, track_id, position_ms, finished, shuffled, heard, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![p.context, p.track_id, p.position_ms, p.finished, p.shuffled, ids_text(&p.heard), p.updated_at_ms],
@@ -152,7 +152,7 @@ impl Library {
 
     /// The context was played to its end, or started again from the top.
     pub fn forget_resume_point(&self, context: &str) -> anyhow::Result<()> {
-        self.writer.lock().unwrap().execute("DELETE FROM resume WHERE context = ?1", [context])?;
+        self.writer().execute("DELETE FROM resume WHERE context = ?1", [context])?;
         Ok(())
     }
 

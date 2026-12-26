@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use vinile_analysis::gpu::{Gpu, NotUsed, maest_test_windows};
 use vinile_analysis::{Analyzer, Cancelled, ModelUnavailable, Mood, VERSION, maest, models};
-use vinile_library::Library;
+use vinile_library::{Library, contained};
 use vinile_library::analysis::{AnalysisCounts, AnalysisData, PendingTrack};
 use vinile_online::Http;
 
@@ -228,10 +228,13 @@ impl Analysis {
         limit_arenas();
         let (tx, rx) = channel();
         let (etx, events) = channel();
-        std::thread::Builder::new()
+        let started = std::thread::Builder::new()
             .name("vinile-analysis".into())
-            .spawn(move || Coordinator::new(lib, rx, etx, enabled, threads, gpu, maest).run())
-            .expect("analysis thread");
+            .spawn(move || Coordinator::new(lib, rx, etx, enabled, threads, gpu, maest).run());
+        // Without it there is no analysis this time; the music plays all the same.
+        if let Err(e) = started {
+            tracing::error!("analysis could not start: {e}");
+        }
         Analysis { tx, events }
     }
 
@@ -889,35 +892,35 @@ impl Coordinator {
         let maest_model = maest_on.then(|| models_dir(&self.lib).join(models::MAEST.file));
         let cache = self.lib.paths().cache.join("gpu");
         let (analyzer, threads, tx) = (analyzer.clone(), self.threads(), self.done_tx.clone());
-        let spawned = std::thread::Builder::new().name("vinile-gpu-start".into()).spawn(move || {
+        // The card, and why it can't run MAEST if it was asked to and can't.
+        let start = move || -> (Result<Arc<Gpu>, NotUsed>, Option<String>) {
             let effnet_only = || Gpu::start(&helper, &model, None, &cache).and_then(|g| g.check(analyzer.effnet(), threads).map(|_| Arc::new(g)));
-            let Some(m) = maest_model else {
-                let _ = tx.send(WorkerMsg::Gpu(effnet_only(), None));
-                return;
-            };
+            let Some(m) = maest_model else { return (effnet_only(), None) };
             // With MAEST; a card that can't run it (too little memory, different results) still
             // does the first pass, and MAEST goes to the processor.
             let with_maest = match Gpu::start(&helper, &model, Some(&m), &cache) {
                 Err(e) => Err(e.to_string()),
                 Ok(g) => match g.check(analyzer.effnet(), threads) {
                     // The card itself is the problem: no second try.
-                    Err(e) => {
-                        let _ = tx.send(WorkerMsg::Gpu(Err(e), None));
-                        return;
-                    }
+                    Err(e) => return (Err(e), None),
                     Ok(_) => maest_reference(&m, &cache)
                         .map_err(|e| format!("{e:#}"))
                         .and_then(|reference| g.check_maest(&reference).map_err(|e| e.to_string()))
                         .map(|()| Arc::new(g)),
                 },
             };
-            let _ = match with_maest {
-                Ok(g) => tx.send(WorkerMsg::Gpu(Ok(g), None)),
+            match with_maest {
+                Ok(g) => (Ok(g), None),
                 Err(why) => match effnet_only() {
-                    Ok(g) => tx.send(WorkerMsg::Gpu(Ok(g), Some(why))),
-                    Err(e) => tx.send(WorkerMsg::Gpu(Err(e), None)),
+                    Ok(g) => (Ok(g), Some(why)),
+                    Err(e) => (Err(e), None),
                 },
-            };
+            }
+        };
+        let spawned = std::thread::Builder::new().name("vinile-gpu-start".into()).spawn(move || {
+            // An answer always comes, whatever happens: MAEST waits for the card until then.
+            let (gpu, no_maest) = contained(|| Ok(start())).unwrap_or_else(|e| (Err(NotUsed::Failed(e.to_string())), None));
+            let _ = tx.send(WorkerMsg::Gpu(gpu, no_maest));
         });
         if spawned.is_err() {
             self.gpu_starting = false;
@@ -979,11 +982,13 @@ impl Coordinator {
             set_idle_priority();
             let http = Http::new();
             let mut last = 0u64;
-            let r = download_model(&http, &dir, &models::MAEST, &mut |got| {
-                if got.saturating_sub(last) > 2 << 20 {
-                    last = got;
-                    let _ = tx.send(WorkerMsg::MaestProgress(got, models::MAEST.size));
-                }
+            let r = contained(|| {
+                download_model(&http, &dir, &models::MAEST, &mut |got| {
+                    if got.saturating_sub(last) > 2 << 20 {
+                        last = got;
+                        let _ = tx.send(WorkerMsg::MaestProgress(got, models::MAEST.size));
+                    }
+                })
             });
             let _ = tx.send(WorkerMsg::MaestDownloaded(r.map_err(|e| format!("could not download MAEST: {e:#}"))));
         });

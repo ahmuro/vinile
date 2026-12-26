@@ -151,7 +151,7 @@ impl Library {
             .collect();
         // Everything the DB knows about, so vanished files are noticed too.
         {
-            let conn = self.writer.lock().unwrap();
+            let conn = self.writer();
             let mut q = conn.prepare("SELECT path FROM tracks UNION ALL SELECT path FROM playlists")?;
             let known: Vec<String> = q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
             let on_disk: HashSet<PathBuf> = paths.iter().cloned().collect();
@@ -222,7 +222,7 @@ impl Library {
 
         // 2. Which present files changed? (stat compare against the DB)
         let known: HashMap<String, (i64, i64, i64, i64, bool)> = {
-            let conn = self.writer.lock().unwrap();
+            let conn = self.writer();
             let mut q = conn.prepare("SELECT path, id, size, mtime_ns, inode, missing_since IS NOT NULL FROM tracks")?;
             let rows = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))?;
             rows.collect::<Result<_, _>>()?
@@ -240,7 +240,7 @@ impl Library {
 
         // 3. Read tags, identity and artwork in parallel (outside the DB lock).
         let known_art: HashSet<String> = {
-            let conn = self.writer.lock().unwrap();
+            let conn = self.writer();
             let mut q = conn.prepare("SELECT hash FROM artwork")?;
             q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
@@ -287,7 +287,7 @@ impl Library {
 
         // 4. Write.
         let now = now();
-        let mut conn = self.writer.lock().unwrap();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         let mut ctx = WriteCtx::default();
 
@@ -381,7 +381,7 @@ impl Library {
             let mut moves = report.renamed.clone();
             moves.extend(report.replaced.iter().map(|r| (r.track_id, r.old_path.clone(), r.new_path.clone())));
             let fixed = self.repair_playlists(&moves, &mut playlist_paths)?;
-            let conn = self.writer.lock().unwrap();
+            let conn = self.writer();
             for r in &mut report.replaced {
                 r.playlists = fixed.iter().filter(|(_, _, ids)| ids.contains(&r.track_id)).map(|(rel, _, _)| rel.clone()).collect();
                 crate::replace::save_playlists(&conn, r.id, &r.playlists)?;
@@ -412,7 +412,8 @@ impl Library {
         if playlist_paths.is_empty() {
             return Ok(());
         }
-        let mut conn = self.writer.lock().unwrap();
+        let _files = self.playlist_files();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         for (rel, abs, st) in playlist_paths {
             let Some(st) = st else {
@@ -421,7 +422,7 @@ impl Library {
                 }
                 continue;
             };
-            let Ok(mut bytes) = std::fs::read(abs) else { continue };
+            let Ok(bytes) = std::fs::read(abs) else { continue };
             let mut hash = format!("{:016x}", xxh3_64(&bytes));
             let existing: Option<(i64, String)> = tx
                 .query_row("SELECT id, content_hash FROM playlists WHERE path = ?1", [rel], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -453,14 +454,23 @@ impl Library {
                     }
                 }
                 if fixed > 0 {
-                    bytes = pl.to_bytes();
-                    vinile_playlists::write_atomic(abs, &bytes)?;
-                    hash = format!("{:016x}", xxh3_64(&bytes));
-                    st = stat(abs).unwrap_or(st);
-                    tracing::info!("{rel}: rewrote {fixed} entries to the exact on-disk file names");
-                    let title = pl.title().map(str::to_string).unwrap_or_else(|| rel.clone());
-                    if !report.playlists_repaired.contains(&title) {
-                        report.playlists_repaired.push(title);
+                    let new = pl.to_bytes();
+                    match vinile_playlists::write_atomic(abs, &new) {
+                        Ok(()) => {
+                            hash = format!("{:016x}", xxh3_64(&new));
+                            st = stat(abs).unwrap_or(st);
+                            tracing::info!("{rel}: rewrote {fixed} entries to the exact on-disk file names");
+                            let title = pl.title().map(str::to_string).unwrap_or_else(|| rel.clone());
+                            if !report.playlists_repaired.contains(&title) {
+                                report.playlists_repaired.push(title);
+                            }
+                        }
+                        // A folder Vinile may not write to, a full disk: the library follows the
+                        // file as it is (its entries are matched below either way).
+                        Err(e) => {
+                            tracing::warn!("{rel}: could not be rewritten: {e}");
+                            pl = Playlist::parse(&bytes);
+                        }
                     }
                 }
             }
@@ -502,7 +512,7 @@ impl Library {
 
     /// Entries that point at files the library did not have before (or that were restored).
     fn resolve_dangling_entries(&self, report: &mut Report) -> anyhow::Result<()> {
-        let mut conn = self.writer.lock().unwrap();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         let rows: Vec<(i64, i64, String, String)> = {
             let mut q = tx.prepare(
@@ -534,7 +544,8 @@ impl Library {
     }
 
     /// Rewrite `.m3u8` entries that point at renamed/moved (or replaced) files. Returns the
-    /// playlists rewritten: (path, title, the tracks whose entries changed).
+    /// playlists rewritten: (path, title, the tracks whose entries changed). One that can't be
+    /// written (a read-only folder) is left as it is; the others still follow.
     pub(crate) fn repair_playlists(
         &self,
         renamed: &[(i64, String, String)],
@@ -542,11 +553,12 @@ impl Library {
     ) -> anyhow::Result<Vec<(String, String, Vec<i64>)>> {
         let map: HashMap<String, (i64, &str)> = renamed.iter().map(|(id, o, n)| (nfc(o), (*id, n.as_str()))).collect();
         let pls: Vec<String> = {
-            let conn = self.writer.lock().unwrap();
+            let conn = self.writer();
             let mut q = conn.prepare("SELECT path FROM playlists")?;
             q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         let mut repaired = Vec::new();
+        let _files = self.playlist_files();
         for rel in pls {
             let abs = self.abs(&rel);
             let Ok(bytes) = std::fs::read(&abs) else { continue };
@@ -563,7 +575,10 @@ impl Library {
                 }
             }
             if !ids.is_empty() {
-                vinile_playlists::write_atomic(&abs, &pl.to_bytes())?;
+                if let Err(e) = vinile_playlists::write_atomic(&abs, &pl.to_bytes()) {
+                    tracing::warn!("{rel}: could not be rewritten after files were renamed: {e}");
+                    continue;
+                }
                 repaired.push((rel.clone(), pl.title().map(str::to_string).unwrap_or_else(|| rel.clone()), ids));
                 if !playlist_paths.iter().any(|(r, _, _)| *r == rel) {
                     playlist_paths.push((rel.clone(), abs.clone(), stat(&abs)));

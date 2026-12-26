@@ -549,7 +549,7 @@ impl Library {
     /// history; playlists naming the old file are rewritten (when repair is on).
     pub fn take_over(&self, missing: i64, new: i64, how: How) -> anyhow::Result<Replacement> {
         let mut r = {
-            let mut conn = self.writer.lock().unwrap();
+            let mut conn = self.writer();
             let tx = conn.transaction()?;
             let r = take_over_tx(&tx, missing, new, how)?;
             crate::sync::cleanup_orphans(&tx)?;
@@ -560,7 +560,7 @@ impl Library {
         if self.options().auto_repair_playlists {
             let fixed = self.repair_playlists(&[(r.track_id, r.old_path.clone(), r.new_path.clone())], &mut paths)?;
             r.playlists = fixed.into_iter().map(|(rel, _, _)| rel).collect();
-            save_playlists(&self.writer.lock().unwrap(), r.id, &r.playlists)?;
+            save_playlists(&self.writer(), r.id, &r.playlists)?;
         }
         self.sync_playlists(&paths, false, &mut crate::Report::default())?;
         Ok(r)
@@ -568,7 +568,7 @@ impl Library {
 
     /// "Not the same song": don't match this file with that track again.
     pub fn reject_replacement(&self, missing: i64, candidate: i64) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let audio: Option<String> = conn.query_row("SELECT audio_id FROM tracks WHERE id = ?1", [candidate], |r| r.get(0)).optional()?.flatten();
         if let Some(a) = audio {
             conn.execute("INSERT OR IGNORE INTO replacement_rejects(track_id, audio_id) VALUES (?1, ?2)", params![missing, a])?;
@@ -636,7 +636,7 @@ impl Library {
     pub fn undo_replacement(&self, id: i64) -> anyhow::Result<i64> {
         type Row = (i64, String, Option<String>, String, bool, Option<i64>, Option<i64>, Option<i64>, i64, i64, Option<String>, String, bool, String, i64, Option<i64>);
         let (track, old_path, old_audio, codec, lossless, rate, bits, bitrate, size, dur, new_audio, moved, moved_like, playlists, at, undone): Row = {
-            let conn = self.writer.lock().unwrap();
+            let conn = self.writer();
             conn.query_row(
                 "SELECT track_id, old_path, old_audio_id, old_codec, old_lossless, old_sample_rate, old_bit_depth, old_bitrate,
                         old_size, old_duration_ms, new_audio_id, moved_plays, moved_like, playlists, at, undone_at
@@ -655,7 +655,7 @@ impl Library {
         }
         // 1. The track goes back to the old file (missing; restored if it ever comes back).
         let new_rel: String = {
-            let mut conn = self.writer.lock().unwrap();
+            let mut conn = self.writer();
             let tx = conn.transaction()?;
             let cur: String = tx.query_row("SELECT path FROM tracks WHERE id = ?1", [track], |r| r.get(0)).optional()?.ok_or_else(|| anyhow::anyhow!("the track is gone"))?;
             let taken: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tracks WHERE path = ?1 AND id != ?2)", params![old_path, track], |r| r.get(0))?;
@@ -677,12 +677,12 @@ impl Library {
         // 2. The new file becomes a track of its own again.
         self.apply(&[self.abs(&new_rel)], true)?;
         let n: i64 = {
-            let conn = self.writer.lock().unwrap();
+            let conn = self.writer();
             conn.query_row("SELECT id FROM tracks WHERE path = ?1", [&new_rel], |r| r.get(0)).optional()?.ok_or_else(|| anyhow::anyhow!("the new file can't be read"))?
         };
         // 3. What it brought and what happened since go with it.
         {
-            let mut conn = self.writer.lock().unwrap();
+            let mut conn = self.writer();
             let tx = conn.transaction()?;
             let moved: HashSet<i64> = moved.split(',').filter_map(|t| t.parse().ok()).collect();
             let events: Vec<(i64, i64)> = {
@@ -702,6 +702,7 @@ impl Library {
         }
         // 4. Playlists name the old file again.
         let mut paths: Vec<(String, PathBuf, Option<crate::sync::Stat>)> = Vec::new();
+        let files = self.playlist_files();
         for rel in playlists.lines().filter(|l| !l.is_empty()) {
             let abs = self.abs(rel);
             let Ok(bytes) = std::fs::read(&abs) else { continue };
@@ -715,10 +716,16 @@ impl Library {
                 }
             }
             if changed {
-                vinile_playlists::write_atomic(&abs, &pl.to_bytes())?;
+                // The rest is undone already: one playlist that can't be written is no reason
+                // to say that it isn't.
+                if let Err(e) = vinile_playlists::write_atomic(&abs, &pl.to_bytes()) {
+                    tracing::warn!("{rel}: could not be rewritten: {e}");
+                    continue;
+                }
                 paths.push((rel.to_string(), abs.clone(), stat(&abs)));
             }
         }
+        drop(files);
         self.sync_playlists(&paths, false, &mut crate::Report::default())?;
         Ok(n)
     }

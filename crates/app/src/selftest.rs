@@ -2145,7 +2145,7 @@ pub fn play_checks(app: &Rc<App>) -> bool {
                 pump(200);
                 let report: Rc<RefCell<Option<vinile_library::backup::RestoreReport>>> = Rc::new(RefCell::new(None));
                 let r2 = report.clone();
-                crate::backup::restore(app, b, p, RestoreOptions { mode: Mode::Merge, analysis: false, playlists: false }, false, move |_, r| {
+                crate::backup::restore(app, b, RestoreOptions { mode: Mode::Merge, analysis: false, playlists: false }, false, move |_, r| {
                     if let Ok((r, _)) = r {
                         *r2.borrow_mut() = Some(r.clone());
                     }

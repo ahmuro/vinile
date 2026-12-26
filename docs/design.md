@@ -331,7 +331,7 @@ vinile-backup-2026-12-02.zip
 ```
 
 - **A backup holds only tracks with history** (played, liked, in a mix, a resume point); analysis travels by audio identity and playlists are files. The preview says so, so a count lower than the library's isn't mistaken for missing tracks.
-- **Restoring** shows a preview first: how many tracks matched, and those that didn't with their plays and likes. Then merge (play events de-duplicated by track and start time) or replace. Contexts are moved to this library's ids; one whose album or playlist isn't here is dropped rather than misread.
+- **Restoring** shows a preview first: how many tracks matched, and those that didn't with their plays and likes. Then merge (play events de-duplicated by track and start time) or replace. Contexts are moved to this library's ids; one whose album or playlist isn't here is dropped rather than misread. The tracks are matched again when the restore starts: a scan during the preview may have changed their ids.
 - **Settings come back except what belongs to the computer or its accounts:** the music folder, output device, analysis threads and graphics card, scrobbling and Now Playing, the Liked-playlist link. Sign-ins aren't in backups.
 - **Not included:** the live queue (it refers to positions as much as tracks), fetched lyrics and pictures (they come back), and pending scrobbles (restoring them could scrobble twice).
 - Before a restore Vinile saves how things are. A weekly backup (playlists included, analysis left out) keeps the newest 8, and only its own files are ever removed.
@@ -348,9 +348,14 @@ Five tabs: the collection, listening, audio quality, tidying up, and replaced fi
 
 ## Robustness
 
-- **One damaged file must not stop a thread.** A panic inside a tag, image or audio library is caught per file: the scan reports it unreadable, analysis marks it failed, playback skips it.
-- MP4 box walkers check every size against what's left of the file (a damaged 64-bit size could wrap the position). A file declaring 0 Hz or no channels is refused when opened. Pictures are decoded with a 16,384 px limit per side.
-- Settings, secrets and playlists are written to a temp file, flushed, then renamed, so a crash can't leave them empty. Secrets without a keyring go to an owner-only file.
+- **One damaged file must not stop a thread.** A panic inside a tag, image or audio library is caught per file: the scan reports it unreadable, analysis marks it failed, playback skips it. Your files (tags, a picture you choose) are never decoded on the main thread, where a panic would end the app; only the covers Vinile saved itself are.
+- **Work in the background always answers**, also when it fails or panics. A scan that can't be done says why and lets the next one start; a backup, a restore or an Undo that breaks off gives an error, not a spinner that never ends.
+- **A failed write stops only itself.** A playlist that can't be rewritten (a read-only folder) is left as it is, and the scan, the Undo or the restore it was part of carries on. Changes the watcher couldn't save are tried again, a little later each time.
+- MP4 box walkers check every size against what's left of the file (a damaged 64-bit size could wrap the position). A file declaring a rate outside 1–768 kHz, no channels or more than 32 is refused when opened: buffers and resampling are sized by those numbers. Pictures are decoded with a 16,384 px limit per side.
+- **Tags take a limited amount of memory.** An ID3v2 frame can be compressed: a 220 KB MP3 with a 200 MB "cover" took a scan to 409 MB, and nothing kept a larger one from filling the memory. lofty is built without its support for compressed frames, which has no limit, so nothing is inflated wherever the tag is. An MP3 that has such frames, or more than 16 MB of tags, is read through a copy of its tags written anew in memory: frames inflated up to 16 MB each and 64 MB in all, larger ones left out, the rest of the tags kept. (lofty takes at most 16 MB per item in the other formats, and the MP4 fallback 64 MB in all.)
+- **The decoder starts after the ID3v2 tags.** Symphonia, built here without its tag readers, looks for the audio byte by byte and gives up after 1 MB, so an MP3 with a cover larger than that did not play. `decode::after_id3` jumps over the tags, whatever their size, without reading them.
+- **No NaN gets into the analysis results.** Float samples that are no numbers count as silence, a result that isn't all numbers is refused, and similarity leaves out one saved earlier: a single NaN would spread to every track through the mean. The graphics card's start checks fail on NaN too.
+- Settings, secrets and playlists are written to a temp file with a name of its own, flushed, then renamed, so a crash can't leave them empty and two threads can't mix their contents. A playlist is read, changed and written under one lock, so an edit and a repair after a rename can't undo one another. Rendered covers are renamed into place as well but not flushed (a first scan makes thousands); one that was cut short is noticed and made again the next time its file is read. Secrets without a keyring go to an owner-only file.
 - Symlinks in the music folder are followed (libraries often link folders from other drives; loops are detected). Devices and other non-files are skipped.
 
 ## Testing approach

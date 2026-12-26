@@ -993,3 +993,103 @@ fn a_first_scan_reports_its_progress_and_the_folder_count_matches_it() {
     lib.reconcile(false).unwrap();
     assert!(!rx.try_iter().any(|e| matches!(e, LibraryEvent::ScanProgress { .. })));
 }
+
+// ---------- without the sample files ----------
+
+/// A second of mono 8 kHz audio of its own (`n` makes it unlike the others).
+fn wav(path: &Path, n: u8) {
+    let data: Vec<u8> = (0..16_000u32).map(|i| (i as u8).wrapping_mul(n)).collect();
+    let mut f = Vec::new();
+    f.extend(b"RIFF");
+    f.extend((36 + data.len() as u32).to_le_bytes());
+    f.extend(b"WAVEfmt ");
+    f.extend(16u32.to_le_bytes());
+    f.extend([1u16, 1].map(u16::to_le_bytes).concat());
+    f.extend([8_000u32, 16_000].map(u32::to_le_bytes).concat());
+    f.extend([2u16, 16].map(u16::to_le_bytes).concat());
+    f.extend(b"data");
+    f.extend((data.len() as u32).to_le_bytes());
+    f.extend(data);
+    std::fs::write(path, f).unwrap();
+}
+
+#[test]
+fn a_playlist_that_cannot_be_written_does_not_stop_a_scan() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Music");
+    let locked = root.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    wav(&root.join("one.wav"), 3);
+    // "é" in two pieces in the playlist, in one on disk: a scan would rewrite that entry.
+    wav(&root.join("caf\u{e9}.wav"), 5);
+    let in_locked = "#EXTM3U\n../one.wav\n../cafe\u{301}.wav\n";
+    std::fs::write(locked.join("Locked.m3u8"), in_locked).unwrap();
+    std::fs::write(root.join("Open.m3u8"), "#EXTM3U\none.wav\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(locked.join("probe"), b"").is_ok() {
+        return; // running as root: nothing is read-only
+    }
+
+    let (lib, _rx) = Library::open(&root, AppPaths::under(&tmp.path().join("app")), Options::default()).unwrap();
+    let first = lib.reconcile(false);
+    std::fs::rename(root.join("one.wav"), root.join("two.wav")).unwrap();
+    let second = lib.reconcile(false);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(first.unwrap().added.len(), 2);
+    let r = second.unwrap();
+    assert_eq!(r.renamed.len(), 1);
+    // The one that could be written follows; the other is as it was, in the library too.
+    assert_eq!(r.playlists_repaired, ["Open.m3u8"]);
+    assert_eq!(std::fs::read_to_string(root.join("Open.m3u8")).unwrap(), "#EXTM3U\ntwo.wav\n");
+    assert_eq!(std::fs::read_to_string(locked.join("Locked.m3u8")).unwrap(), in_locked);
+    let c = lib.reader().unwrap();
+    let entry = |pos: i64| -> (String, Option<String>) {
+        c.query_row(
+            "SELECT e.location, t.path FROM playlist_entries e JOIN playlists p ON p.id = e.playlist_id
+             LEFT JOIN tracks t ON t.id = e.track_id WHERE p.path = 'locked/Locked.m3u8' AND e.position = ?1",
+            [pos],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(entry(0), ("../one.wav".into(), Some("two.wav".into())));
+    assert_eq!(entry(1), ("../cafe\u{301}.wav".into(), Some("caf\u{e9}.wav".into())));
+    assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 1, "no temp file is left");
+}
+
+#[test]
+fn an_edit_and_a_repair_at_once_both_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Music");
+    std::fs::create_dir_all(&root).unwrap();
+    wav(&root.join("moves-0.wav"), 3);
+    wav(&root.join("added.wav"), 5);
+    // Long enough that reading, changing and writing it takes a moment.
+    let filler: String = (0..3000).map(|i| format!("gone-{i}.wav\n")).collect();
+    std::fs::write(root.join("P.m3u8"), format!("#EXTM3U\nmoves-0.wav\n{filler}")).unwrap();
+    let (lib, _rx) = Library::open(&root, AppPaths::under(&tmp.path().join("app")), Options::default()).unwrap();
+    lib.reconcile(false).unwrap();
+    let c = lib.reader().unwrap();
+    let pl: i64 = one(&c, "SELECT id FROM playlists", []);
+    let added: i64 = one(&c, "SELECT id FROM tracks WHERE path = 'added.wav'", []);
+    const ROUNDS: usize = 25;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for i in 0..ROUNDS {
+                let (old, new) = (root.join(format!("moves-{i}.wav")), root.join(format!("moves-{}.wav", i + 1)));
+                std::fs::rename(&old, &new).unwrap();
+                lib.apply_paths(&[old, new]).unwrap();
+            }
+        });
+        s.spawn(|| {
+            for _ in 0..ROUNDS {
+                lib.add_to_playlist(pl, &[added], None).unwrap();
+            }
+        });
+    });
+    let text = std::fs::read_to_string(root.join("P.m3u8")).unwrap();
+    assert_eq!(text.lines().filter(|l| *l == "added.wav").count(), ROUNDS, "every edit is there");
+    assert_eq!(text.lines().nth(1), Some(format!("moves-{ROUNDS}.wav").as_str()), "and the last repair");
+}

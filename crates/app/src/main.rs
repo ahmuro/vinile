@@ -3,6 +3,7 @@ mod analysis;
 mod app;
 mod art;
 mod backdrop;
+mod background;
 mod backup;
 mod bar;
 mod cards;

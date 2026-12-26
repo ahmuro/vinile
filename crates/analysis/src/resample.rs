@@ -52,8 +52,8 @@ pub fn linear(input: &[f32], in_rate: u32, out_rate: u32) -> Vec<f32> {
     in_used += (idx - rem).round_ties_even() as usize;
     idx = rem;
 
-    // Main loop.
-    while (in_used as f64 + idx) < n_in as f64 {
+    // Main loop (nothing to interpolate from in a signal of one sample).
+    while in_used > 0 && (in_used as f64 + idx) < n_in as f64 {
         let a = input[in_used - 1] as f64;
         let b = input[in_used] as f64;
         out.push((a + idx * (b - a)) as f32);
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn streaming_linear_matches_whole() {
-        for (rate, n) in [(44_100, 100_003), (48_000, 77_777), (96_000, 150_000), (22_050, 33_333), (8_000, 12_345), (16_000, 1000), (44_100, 3)] {
+        for (rate, n) in [(44_100, 100_003), (48_000, 77_777), (96_000, 150_000), (22_050, 33_333), (8_000, 12_345), (16_000, 1000), (44_100, 3), (44_100, 2), (44_100, 1), (8_000, 1)] {
             let x = signal(n);
             let whole = linear(&x, rate, 16_000);
             for chunk in [1usize, 7, 256, 4096, 65_536] {

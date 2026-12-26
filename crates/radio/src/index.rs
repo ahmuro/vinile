@@ -150,7 +150,9 @@ impl Index {
         };
         let mut raw: Vec<(i64, Vec<f32>)> = items.iter().filter_map(|f| Some((f.id, vector(f)?))).collect();
         let dim = raw.first().map_or(0, |(_, v)| v.len());
-        raw.retain(|(_, v)| v.len() == dim && dim > 0);
+        // One vector with a NaN in it (saved before analysis refused them) would make the mean
+        // NaN, and with it every other track's vector.
+        raw.retain(|(_, v)| v.len() == dim && dim > 0 && v.iter().all(|x| x.is_finite()));
         let n = raw.len();
         let mut mean = vec![0f64; dim];
         for (_, v) in &raw {
@@ -181,7 +183,7 @@ impl Index {
             .collect();
         let pace: Vec<Option<(f32, f32)>> = items
             .iter()
-            .map(|f| f.bliss.filter(|b| b.len() > bliss::MEAN_LOUDNESS).map(|b| (bliss::bpm(b[bliss::TEMPO]), b[bliss::MEAN_LOUDNESS])))
+            .map(|f| f.bliss.filter(|b| b.len() > bliss::MEAN_LOUDNESS && b.iter().all(|x| x.is_finite())).map(|b| (bliss::bpm(b[bliss::TEMPO]), b[bliss::MEAN_LOUDNESS])))
             .collect();
         let louds: Vec<f32> = pace.iter().flatten().map(|p| p.1).collect();
         let lm = louds.iter().sum::<f32>() / louds.len().max(1) as f32;
@@ -441,5 +443,21 @@ mod tests {
         assert!(ix.similar(3, 5, |_| false).iter().all(|(t, _)| *t < 95));
         // Not wanted: EffNet.
         assert_eq!(Index::build(&feats(100), false).space(), Space::EffNet);
+    }
+
+    #[test]
+    fn one_track_with_no_numbers_does_not_spoil_the_rest() {
+        let (mut embs, moods) = random_library(50, 16);
+        let bliss = vec![0.3f32; bliss::MEAN_LOUDNESS + 1];
+        let mut bad_bliss = bliss.clone();
+        bad_bliss[bliss::MEAN_LOUDNESS] = f32::NAN;
+        embs[7][3] = f32::NAN;
+        let feats: Vec<Features> =
+            (0..50).map(|i| Features { id: i as i64, embedding: &embs[i], maest: None, moods: &moods[i], bliss: Some(if i == 9 { &bad_bliss } else { &bliss }) }).collect();
+        let ix = Index::build(&feats, false);
+        assert_eq!((ix.vectors(), ix.has_vector(7), ix.bpm(9)), (49, false, None));
+        assert!(ix.loudness_sd.is_finite() && ix.bpm(8).is_some());
+        let near = ix.similar(1, 10, |_| false);
+        assert!(near.len() == 10 && near.iter().all(|(t, s)| *t != 7 && s.is_finite()), "{near:?}");
     }
 }

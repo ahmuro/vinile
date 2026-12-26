@@ -242,20 +242,35 @@ fn one_line(s: &str) -> String {
     s.replace(['\r', '\n'], " ")
 }
 
+/// A new, empty, hidden file in `dir` to write something into before renaming it into place.
+/// Its name is its own, so two threads writing the same target can't write into one another's
+/// file. It is short, whatever the target is called: a suffix on a name already as long as the
+/// filesystem allows would not fit.
+pub fn temp_file(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!(".vinile-tmp-{}-{n}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => return Ok((path, f)),
+            // Left by a run that was cut off (process ids come round again).
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Replace a file atomically: write a hidden temp file in the same folder, fsync it, rename it
 /// over the original, then fsync the folder. Readers (and sync tools) only ever see the old or
 /// the new complete file. Used for playlists, and for the app's own files too.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.vinile-tmp"));
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let (tmp, mut f) = temp_file(dir)?;
     let write = || -> std::io::Result<()> {
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(bytes)?;
-            f.sync_all()?;
-        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
         // Keep the original's permissions.
         if let Ok(meta) = std::fs::metadata(path) {
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
@@ -446,5 +461,66 @@ mod tests {
             }
         }
         assert!(n > 0);
+    }
+
+    /// A folder of this test's own, removed at the end.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let d = std::env::temp_dir().join(format!("vinile-playlists-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Scratch(d)
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn writers_at_once_leave_one_whole_file() {
+        let d = Scratch::new("at-once");
+        let p = d.0.join("a.m3u8");
+        // Each writes its own letter, at its own length: any mix of two shows.
+        std::thread::scope(|s| {
+            for w in 0..8u8 {
+                let p = &p;
+                s.spawn(move || {
+                    for _ in 0..25 {
+                        write_atomic(p, &vec![b'a' + w; 40_000 + w as usize * 10_000]).unwrap();
+                        let got = std::fs::read(p).unwrap();
+                        assert!(got.iter().all(|b| *b == got[0]) && got.len() == 40_000 + (got[0] - b'a') as usize * 10_000);
+                    }
+                });
+            }
+        });
+        assert_eq!(d.names(), ["a.m3u8"]);
+    }
+
+    #[test]
+    fn writing_keeps_permissions_takes_long_names_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Scratch::new("write");
+        // As long as a file name may be.
+        let p = d.0.join(format!("{}.m3u8", "n".repeat(250)));
+        write_atomic(&p, b"one").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
+        // A write that can't be finished (a folder is in the way) leaves nothing behind.
+        std::fs::create_dir(d.0.join("folder.m3u8")).unwrap();
+        assert!(write_atomic(&d.0.join("folder.m3u8"), b"x").is_err());
+        assert_eq!(d.names().len(), 2);
     }
 }

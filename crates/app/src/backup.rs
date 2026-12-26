@@ -13,6 +13,7 @@ use vinile_library::Library;
 use vinile_library::backup::{self, Backup, ExportOptions, Mode, Preview, RestoreOptions, RestoreReport};
 
 use crate::app::App;
+use crate::background;
 use crate::settings::Settings;
 use crate::widgets::{fmt_count, plural};
 
@@ -45,28 +46,6 @@ fn settings_json(app: &App) -> Option<Vec<u8>> {
     serde_json::to_vec_pretty(&app.settings.borrow().as_saved()).ok()
 }
 
-/// Run `f` on a thread; `done` gets its result on the main loop.
-fn off_thread<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    if std::thread::Builder::new().name(name.into()).spawn(move || {
-        let _ = tx.send(f());
-    }).is_err()
-    {
-        return;
-    }
-    let mut done = Some(done);
-    glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-        Ok(v) => {
-            if let Some(f) = done.take() {
-                f(v);
-            }
-            glib::ControlFlow::Break
-        }
-        Err(crossbeam_channel::TryRecvError::Empty) => glib::ControlFlow::Continue,
-        Err(_) => glib::ControlFlow::Break,
-    });
-}
-
 fn busy(app: &App) -> bool {
     if BUSY.with(Cell::get) {
         app.toast("A backup or restore is already running");
@@ -95,7 +74,7 @@ pub fn back_up_to(app: &Rc<App>, path: PathBuf, analysis: bool, playlists: bool,
     let lib = app.lib.clone();
     let o = ExportOptions { analysis, playlists, settings: settings_json(app) };
     let a = Rc::downgrade(app);
-    off_thread("vinile-backup", move || lib.export_backup(&path, &o), move |r| {
+    background::run(move || lib.export_backup(&path, &o), move |r| {
         BUSY.with(|b| b.set(false));
         if let Some(app) = a.upgrade() {
             done(&app, r);
@@ -163,8 +142,7 @@ pub fn read(app: &Rc<App>, path: PathBuf, done: impl FnOnce(&Rc<App>, anyhow::Re
     BUSY.with(|b| b.set(true));
     let lib = app.lib.clone();
     let a = Rc::downgrade(app);
-    off_thread(
-        "vinile-restore",
+    background::run(
         move || -> anyhow::Result<(Backup, Preview)> {
             let b = backup::read_backup(&path)?;
             let p = b.preview(&lib)?;
@@ -287,19 +265,19 @@ fn restore_dialog(app: &Rc<App>, b: Backup, p: Preview) {
         });
     }
     let a = Rc::downgrade(app);
-    let held = std::cell::RefCell::new(Some((b, p)));
+    let held = std::cell::RefCell::new(Some(b));
     d.connect_response(None, move |_, r| {
         if r != "restore" {
             return;
         }
-        let (Some(app), Some((b, p))) = (a.upgrade(), held.borrow_mut().take()) else { return };
+        let (Some(app), Some(b)) = (a.upgrade(), held.borrow_mut().take()) else { return };
         let o = RestoreOptions {
             mode: if replace.is_active() { Mode::Replace } else { Mode::Merge },
             analysis: analysis.as_ref().is_some_and(|c| c.is_active()),
             playlists: playlists.as_ref().is_some_and(|c| c.is_active()),
         };
         let with_settings = settings.as_ref().is_some_and(|c| c.is_active());
-        restore(&app, b, p, o, with_settings, |_, _| {});
+        restore(&app, b, o, with_settings, |_, _| {});
     });
     d.present(Some(&app.window));
 }
@@ -309,7 +287,7 @@ pub type Restored<'a> = Result<(&'a RestoreReport, &'a str), &'a str>;
 
 /// Save how things are now, then restore. `done` gets the outcome (the first-run setup shows it;
 /// elsewhere a toast says it).
-pub fn restore(app: &Rc<App>, b: Backup, p: Preview, o: RestoreOptions, with_settings: bool, done: impl FnOnce(&Rc<App>, Restored) + 'static) {
+pub fn restore(app: &Rc<App>, b: Backup, o: RestoreOptions, with_settings: bool, done: impl FnOnce(&Rc<App>, Restored) + 'static) {
     if busy(app) {
         done(app, Err("A backup or restore is already running"));
         return;
@@ -323,11 +301,12 @@ pub fn restore(app: &Rc<App>, b: Backup, p: Preview, o: RestoreOptions, with_set
     let safety = dir(app).join(format!("vinile-before-restore-{}.zip", stamp("%Y-%m-%d-%H%M%S")));
     let settings_now = settings_json(app);
     let a = Rc::downgrade(app);
-    off_thread(
-        "vinile-restore",
+    background::run(
         move || -> anyhow::Result<(Backup, RestoreReport)> {
             std::fs::create_dir_all(safety.parent().unwrap_or(Path::new(".")))?;
             lib.export_backup(&safety, &ExportOptions { analysis: false, playlists: true, settings: settings_now })?;
+            // Matched again: since the preview, a scan may have given a track another id.
+            let p = b.preview(&lib)?;
             let r = lib.restore_backup(&b, &p, o)?;
             Ok((b, r))
         },
@@ -339,6 +318,9 @@ pub fn restore(app: &Rc<App>, b: Backup, p: Preview, o: RestoreOptions, with_set
                     let mut notes = Vec::new();
                     if with_settings && let Some(json) = &b.settings {
                         notes.extend(apply_settings(&app, json));
+                    }
+                    if !report.playlists_failed.is_empty() {
+                        notes.push(format!("{} could not be written to your music folder", plural(report.playlists_failed.len(), "playlist", "playlists")));
                     }
                     app.reload();
                     if let Some(msg) = app.relink_liked_playlist() {

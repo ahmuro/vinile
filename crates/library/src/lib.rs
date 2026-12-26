@@ -8,6 +8,7 @@ pub mod artwork;
 pub mod backup;
 pub mod db;
 pub mod edit;
+mod id3;
 pub mod identity;
 pub mod insights;
 pub mod mixes;
@@ -26,7 +27,7 @@ pub mod watch;
 pub use vinile_playlists::Entry as PlaylistEntry;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use rusqlite::Connection;
@@ -134,6 +135,8 @@ pub enum LibraryEvent {
     /// Files read so far in a scan with many to read (the first one, say), out of `total`.
     ScanProgress { done: usize, total: usize },
     ScanFinished(Box<Report>),
+    /// The scan could not be done (why). What is in the library stays as it was.
+    ScanFailed(String),
     /// A live change batch was applied.
     Changed(Box<Report>),
 }
@@ -142,7 +145,11 @@ pub struct Library {
     pub(crate) root: PathBuf,
     pub(crate) paths: AppPaths,
     pub(crate) art: artwork::ArtCache,
-    pub(crate) writer: Mutex<Connection>,
+    writer: Mutex<Connection>,
+    /// Held while a playlist file is read, changed and written back, so an edit here and a
+    /// repair after a rename (on another thread) can't undo one another. Taken before the
+    /// writer, never after it.
+    playlist_files: Mutex<()>,
     pub(crate) options: RwLock<Options>,
     events: Sender<LibraryEvent>,
 }
@@ -153,7 +160,19 @@ impl Library {
         let writer = db::open_writer(&paths.db())?;
         let art = artwork::ArtCache::new(paths.cache.join("art"))?;
         let (tx, rx) = unbounded();
-        Ok((Arc::new(Library { root, paths, art, writer: Mutex::new(writer), options: RwLock::new(options), events: tx }), rx))
+        Ok((Arc::new(Library { root, paths, art, writer: Mutex::new(writer), playlist_files: Mutex::new(()), options: RwLock::new(options), events: tx }), rx))
+    }
+
+    /// The one connection that writes. A panic while it was held rolled its transaction back,
+    /// so it is as good as before: the lock is taken anyway, or everything that saves
+    /// something (a play, a like) would fail from then on.
+    pub(crate) fn writer(&self) -> MutexGuard<'_, Connection> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// See the field: hold it while changing a playlist file.
+    pub(crate) fn playlist_files(&self) -> MutexGuard<'_, ()> {
+        self.playlist_files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn root(&self) -> &Path {
@@ -188,11 +207,12 @@ impl Library {
     }
 
     /// Compare the whole folder with the database and apply the differences
-    /// (`force` re-reads every file even if size/mtime are unchanged).
+    /// (`force` re-reads every file even if size/mtime are unchanged). Always ends with a
+    /// [`LibraryEvent::ScanFinished`] or a [`LibraryEvent::ScanFailed`].
     pub fn reconcile(&self, force: bool) -> anyhow::Result<Report> {
         self.emit(LibraryEvent::ScanStarted);
         let t = std::time::Instant::now();
-        let report = self.reconcile_all(force)?;
+        let report = contained(|| self.reconcile_all(force)).inspect_err(|e| self.emit(LibraryEvent::ScanFailed(format!("{e:#}"))))?;
         tracing::debug!(
             "scan took {} ms: {} new, {} changed, {} gone",
             t.elapsed().as_millis(),
@@ -224,6 +244,12 @@ impl Library {
     }
 }
 
+/// Run `f`, a panic in it as an error: the thread it runs on has more to do, or someone
+/// waiting to hear how it went.
+pub fn contained<T>(f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong inside Vinile")))
+}
+
 /// How many audio files a folder holds (as a scan would find them, without reading any): for
 /// showing a folder before choosing it.
 pub fn count_audio_files(root: &Path) -> usize {
@@ -239,6 +265,46 @@ pub fn count_audio_files(root: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn empty_library() -> (tempfile::TempDir, Arc<Library>, Receiver<LibraryEvent>) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("Music");
+        std::fs::create_dir_all(&root).unwrap();
+        let (lib, rx) = Library::open(&root, AppPaths::under(&t.path().join("app")), Options::default()).unwrap();
+        (t, lib, rx)
+    }
+
+    #[test]
+    fn a_scan_that_fails_says_so() {
+        let (_t, lib, rx) = empty_library();
+        lib.reconcile(false).unwrap();
+        assert!(matches!(rx.try_iter().last(), Some(LibraryEvent::ScanFinished(_))));
+        lib.writer().execute_batch("ALTER TABLE tracks RENAME TO gone").unwrap();
+        assert!(lib.reconcile(false).is_err());
+        assert!(matches!(rx.try_iter().last(), Some(LibraryEvent::ScanFailed(why)) if why.contains("tracks")));
+        // And works again once what was wrong is.
+        lib.writer().execute_batch("ALTER TABLE gone RENAME TO tracks").unwrap();
+        lib.reconcile(false).unwrap();
+        assert!(matches!(rx.try_iter().last(), Some(LibraryEvent::ScanFinished(_))));
+    }
+
+    #[test]
+    fn a_panic_while_writing_leaves_the_library_working() {
+        let (_t, lib, _rx) = empty_library();
+        let r = contained(|| -> anyhow::Result<()> {
+            let _files = lib.playlist_files();
+            let mut conn = lib.writer();
+            let tx = conn.transaction()?;
+            tx.execute("INSERT INTO artists(name, norm) VALUES ('A', 'a')", [])?;
+            panic!("half-way");
+        });
+        assert!(r.is_err());
+        let n: i64 = lib.writer().query_row("SELECT COUNT(*) FROM artists", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "what was half done is undone");
+        lib.reconcile(false).unwrap();
+        let id = lib.create_playlist("Road", &[]).unwrap();
+        lib.rename_playlist(id, "Trip").unwrap();
+    }
 
     #[test]
     fn folders_under_the_old_name_move_once_and_never_over_new_ones() {

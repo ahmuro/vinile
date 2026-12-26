@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 
-use vinile_library::Library;
+use vinile_library::{Library, contained};
 use vinile_library::online::{CachedLyrics, QueuedScrobble};
 use vinile_online::lastfm::{Credentials, Endpoint, LASTFM, LIBREFM, LastFm};
 use vinile_online::listenbrainz::ListenBrainz;
@@ -331,7 +331,8 @@ pub fn banner_dir(lib: &Library) -> PathBuf {
 fn lyrics_worker(lib: Arc<Library>, http: Arc<Http>, rx: Receiver<LyricsJob>, tx: Sender<Event>) {
     while let Ok(job) = rx.recv() {
         let id = job.track_id;
-        let ev = match find_lyrics(&lib, &http, &job) {
+        // (A damaged file can trip the tag reader: that is this track's trouble only.)
+        let ev = match contained(|| find_lyrics(&lib, &http, &job)) {
             Ok(lyrics) => Event::Lyrics { track_id: id, lyrics },
             Err(e) => {
                 tracing::info!("lyrics for track {id}: {e:#}");
@@ -550,7 +551,12 @@ fn images_worker(lib: Arc<Library>, http: Arc<Http>, rx: Receiver<ImageJob>, tx:
             && let Some(key) = &fanart
             && let Some((id, mbid)) = banners.pop_front()
         {
-            fetch_banner(&lib, &http, &tx, id, &mbid, key);
+            if let Err(e) = contained(|| {
+                fetch_banner(&lib, &http, &tx, id, &mbid, key);
+                Ok(())
+            }) {
+                tracing::warn!("background for artist {id}: {e}");
+            }
             if banners.is_empty() {
                 // Settings shows the new count.
                 let _ = tx.send(Event::Fanart(status));
@@ -579,7 +585,12 @@ fn images_worker(lib: Arc<Library>, http: Arc<Http>, rx: Receiver<ImageJob>, tx:
         if !done.insert(id) {
             continue;
         }
-        fetch_artist(&lib, &http, &tx, id, fanart.as_ref());
+        if let Err(e) = contained(|| {
+            fetch_artist(&lib, &http, &tx, id, fanart.as_ref());
+            Ok(())
+        }) {
+            tracing::warn!("picture for artist {id}: {e}");
+        }
         if slow {
             std::thread::sleep(BACKGROUND_GAP);
         }
@@ -651,12 +662,17 @@ fn save_banner(lib: &Library, id: i64, bytes: &[u8]) -> anyhow::Result<PathBuf> 
     let dir = banner_dir(lib);
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(format!("{id}.jpg"));
-    img.to_rgb8().save_with_format(&file, image::ImageFormat::Jpeg)?;
+    crate::art::save_jpeg(&img.to_rgb8(), &file)?;
     Ok(file)
 }
 
+/// Largest picture file taken by hand (it is read whole).
+const MAX_PICTURE: u64 = 100 << 20;
+
 /// A picture chosen by hand: rendered like the fetched ones, marked so it is never replaced.
 pub fn set_custom_picture(lib: &Library, artist_id: i64, path: &Path) -> anyhow::Result<(String, Palette)> {
+    let m = std::fs::metadata(path)?;
+    anyhow::ensure!(m.is_file() && m.len() <= MAX_PICTURE, "it is not a picture file Vinile can use");
     let bytes = std::fs::read(path)?;
     let hash = vinile_library::artwork::hash_bytes(&bytes);
     let info = lib.art().render(&hash, &bytes)?;
@@ -952,6 +968,13 @@ impl Scrobbler {
         }
     }
 
+    /// Save the plays gathered so far, or keep them and say why not.
+    fn save_imported(&self, run: &mut ImportRun) -> anyhow::Result<()> {
+        run.added += self.lib.import_plays(&run.batch)?;
+        run.batch.clear();
+        Ok(())
+    }
+
     fn import_page(&mut self) {
         let Some(mut run) = self.import.take() else { return };
         let s = run.service;
@@ -962,7 +985,7 @@ impl Scrobbler {
                 return;
             }
         };
-        match page {
+        let went = match page {
             Ok((played, pages)) => {
                 run.pages = pages.max(1);
                 for p in played {
@@ -970,26 +993,30 @@ impl Scrobbler {
                     if run.to.is_some_and(|to| p.timestamp >= to) {
                         continue;
                     }
-                    if let Some(&(track, dur)) = run.index.get(&(name_key(&p.artist), name_key(&p.title))) {
-                        run.batch.push((track, p.timestamp * 1000, dur));
+                    // (A time no clock could show is dropped.)
+                    if let Some(&(track, dur)) = run.index.get(&(name_key(&p.artist), name_key(&p.title)))
+                        && let Some(at) = p.timestamp.checked_mul(1000)
+                    {
+                        run.batch.push((track, at, dur));
                     }
                 }
-                if run.batch.len() >= 1000 || run.page >= run.pages {
-                    run.added += self.lib.import_plays(&run.batch).unwrap_or(0);
-                    run.batch.clear();
-                }
+                let full = run.batch.len() >= 1000 || run.page >= run.pages;
                 run.page += 1;
-                if run.page > run.pages {
-                    self.message(format!("Imported {} plays from {}", run.added, s.name()));
-                    let _ = self.tx.send(Event::PlaysChanged);
-                } else {
-                    self.import = Some(run);
-                }
+                if full { self.save_imported(&mut run) } else { Ok(()) }
             }
+            // What came before it is kept.
+            Err(e) => self.save_imported(&mut run).and(Err(e.into())),
+        };
+        match went {
+            Ok(()) if run.page <= run.pages => self.import = Some(run),
+            Ok(()) => {
+                self.message(format!("Imported {} plays from {}", run.added, s.name()));
+                let _ = self.tx.send(Event::PlaysChanged);
+            }
+            // Importing again adds what is missing (a play already here isn't added twice).
             Err(e) => {
-                let added = run.added + self.lib.import_plays(&run.batch).unwrap_or(0);
                 self.errors[s.ix()] = Some(format!("Import stopped: {e}"));
-                self.message(format!("Import from {} stopped after {added} plays: {e}", s.name()));
+                self.message(format!("Import from {} stopped after {} plays: {e}", s.name(), run.added));
                 let _ = self.tx.send(Event::PlaysChanged);
             }
         }

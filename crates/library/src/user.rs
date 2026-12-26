@@ -29,7 +29,7 @@ fn now_ms() -> i64 {
 
 impl Library {
     pub fn set_like(&self, track_id: i64, liked: bool) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         if liked {
             conn.execute(
                 "INSERT OR IGNORE INTO likes(track_id, liked_at) VALUES (?1, ?2)",
@@ -55,7 +55,7 @@ impl Library {
 
     /// Undo an unlike: the likes come back with the time they were first given.
     pub fn restore_likes(&self, likes: &[(i64, i64)]) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         for (id, at) in likes {
             conn.execute("INSERT OR REPLACE INTO likes(track_id, liked_at) VALUES (?1, ?2)", params![id, at])?;
         }
@@ -118,7 +118,7 @@ impl Library {
     }
 
     pub fn set_playlist_cover(&self, playlist_path: &str, file: Option<&str>) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         match file {
             Some(f) => conn.execute(
                 "INSERT INTO playlist_covers(path, file) VALUES (?1, ?2)

@@ -135,6 +135,8 @@ pub struct App {
     watcher: RefCell<Option<vinile_library::watch::Watcher>>,
     pub gain: Arc<GainTable>,
     pub scanning: Cell<bool>,
+    /// Why the last scan could not be done (until the next one starts).
+    pub scan_error: RefCell<Option<String>>,
     pub devices: RefCell<Vec<OutputDevice>>,
     /// Shown in Settings → Library.
     pub last_scan: RefCell<Option<vinile_library::Report>>,
@@ -274,6 +276,7 @@ impl App {
             watcher: RefCell::new(None),
             gain,
             scanning: Cell::new(false),
+            scan_error: RefCell::new(None),
             devices: RefCell::new(Vec::new()),
             last_scan: RefCell::new(None),
             scan_news: RefCell::new(None),
@@ -711,9 +714,10 @@ impl App {
         if self.scanning.replace(true) {
             return;
         }
+        self.scan_error.take();
         self.refresh_sidebar();
         let lib = self.lib.clone();
-        std::thread::Builder::new()
+        let started = std::thread::Builder::new()
             .name("vinile-scan".into())
             .spawn(move || match lib.reconcile(force) {
                 // A scan that read many files (a first scan) leaves freed memory with the
@@ -724,9 +728,25 @@ impl App {
                     unsafe { libc::malloc_trim(0) };
                 }
                 Ok(_) => {}
+                // `poll_library` hears of it, and says so.
                 Err(e) => tracing::error!("scan failed: {e:#}"),
-            })
-            .ok();
+            });
+        if let Err(e) = started {
+            self.scan_failed(format!("could not start: {e}"));
+        }
+    }
+
+    /// A scan could not be done: say so, and let the next one start.
+    fn scan_failed(self: &Rc<Self>, why: String) {
+        self.scanning.set(false);
+        // The first-run setup says it on its page.
+        if !crate::welcome::active() {
+            self.toast(&format!("Could not scan your music folder: {why}"));
+        }
+        *self.scan_error.borrow_mut() = Some(why);
+        self.refresh_sidebar();
+        crate::pages::settings::scan_ended(self);
+        crate::welcome::scan_finished(self);
     }
 
     /// Called from the main loop's tick.
@@ -764,6 +784,7 @@ impl App {
                     *self.last_scan.borrow_mut() = Some(*r);
                     self.refresh_sidebar();
                 }
+                LibraryEvent::ScanFailed(why) => self.scan_failed(why),
                 LibraryEvent::Changed(r) => {
                     reload |= !r.is_empty();
                     self.note_scan_news(&r);
@@ -796,6 +817,9 @@ impl App {
             }
         }
         if finished {
+            if !reload {
+                crate::pages::settings::scan_ended(self);
+            }
             crate::welcome::scan_finished(self);
         }
     }
@@ -1057,13 +1081,20 @@ impl App {
         d.open(Some(&self.window), gio::Cancellable::NONE, move |res| {
             let (Some(app), Ok(f)) = (a.upgrade(), res) else { return };
             let Some(path) = f.path() else { return };
-            match crate::online::set_custom_picture(&app.lib, artist_id, &path) {
-                Ok((hash, pal)) => {
-                    app.online.photos.borrow_mut().insert(artist_id, crate::art::Art::from_cache(pal, app.lib.art(), &hash));
-                    app.refresh();
-                }
-                Err(e) => app.toast(&format!("Could not use that image: {e}")),
-            }
+            let (lib, a) = (app.lib.clone(), Rc::downgrade(&app));
+            crate::background::run(
+                move || crate::online::set_custom_picture(&lib, artist_id, &path),
+                move |r| {
+                    let Some(app) = a.upgrade() else { return };
+                    match r {
+                        Ok((hash, pal)) => {
+                            app.online.photos.borrow_mut().insert(artist_id, crate::art::Art::from_cache(pal, app.lib.art(), &hash));
+                            app.refresh();
+                        }
+                        Err(e) => app.toast(&format!("Could not use that image: {e}")),
+                    }
+                },
+            );
         });
     }
 

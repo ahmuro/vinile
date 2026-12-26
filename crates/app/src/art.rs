@@ -15,6 +15,13 @@ use image::{DynamicImage, RgbImage, RgbaImage, imageops};
 
 use crate::palette::{self, Palette};
 
+/// Save a picture as a JPEG: `file` is the whole picture or, if that fails, what it was before.
+pub fn save_jpeg(img: &RgbImage, file: &Path) -> anyhow::Result<()> {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpeg, image::ImageFormat::Jpeg)?;
+    Ok(vinile_playlists::write_atomic(file, jpeg.get_ref())?)
+}
+
 #[derive(Clone)]
 pub struct Art(Rc<ArtInner>);
 

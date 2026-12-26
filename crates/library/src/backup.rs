@@ -263,12 +263,11 @@ impl Library {
         // largest rendering; the original file isn't kept).
         let mut images: Vec<(String, Vec<u8>)> = Vec::new();
         let covers_dir = self.paths.data.join("playlist-covers");
-        state.playlist_covers.retain(|(_, file)| match std::fs::read(covers_dir.join(file)) {
-            Ok(bytes) if safe_file_name(file) => {
-                images.push((format!("images/playlist-covers/{file}"), bytes));
-                true
-            }
-            _ => false,
+        state.playlist_covers.retain(|(_, file)| {
+            // The name first: only files of that folder are read.
+            let Some(bytes) = safe_file_name(file).then(|| std::fs::read(covers_dir.join(file)).ok()).flatten() else { return false };
+            images.push((format!("images/playlist-covers/{file}"), bytes));
+            true
         });
         let mut q = c.prepare(
             "SELECT a.norm, a.name, i.hash FROM artist_images i JOIN artists a ON a.id = i.artist_id
@@ -348,9 +347,9 @@ impl Library {
         }
 
         // Analysis into a small database of its own.
-        let tmp_dir = tempdir_in(&self.paths.cache)?;
+        let tmp = TempDir::new_in(&self.paths.cache)?;
         let mut analysis_rows = 0;
-        let analysis_file = tmp_dir.join("analysis.sqlite");
+        let analysis_file = tmp.0.join("analysis.sqlite");
         if o.analysis {
             let a = Connection::open(&analysis_file)?;
             let path = self.paths.db().to_string_lossy().replace('%', "%25").replace('?', "%3f").replace('#', "%23");
@@ -418,23 +417,33 @@ impl Library {
             let mut inner = z.finish()?;
             inner.flush()?;
             inner.get_ref().sync_all()?;
+            std::fs::rename(&part, out)?;
             Ok(())
         })();
-        let _ = std::fs::remove_dir_all(&tmp_dir);
         if let Err(e) = result {
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
-        std::fs::rename(&part, out)?;
         Ok(manifest)
     }
 }
 
-/// A fresh folder for temporary files inside `dir` (removed by the caller).
-fn tempdir_in(dir: &Path) -> anyhow::Result<PathBuf> {
-    let d = dir.join(format!(".vinile-tmp-{}-{}", std::process::id(), now_ms()));
-    std::fs::create_dir_all(&d)?;
-    Ok(d)
+/// A folder for temporary files, removed with all it holds when dropped (however the work
+/// ends: the analysis in it can be hundreds of megabytes).
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new_in(dir: &Path) -> anyhow::Result<TempDir> {
+        let d = dir.join(format!(".vinile-tmp-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&d)?;
+        Ok(TempDir(d))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A backup read into memory (all but the analysis, read again when restoring).
@@ -655,6 +664,8 @@ pub struct RestoreReport {
     pub artist_pictures: usize,
     pub analysis: usize,
     pub playlists_written: Vec<String>,
+    /// Playlists of the backup that could not be written into the music folder.
+    pub playlists_failed: Vec<String>,
     /// Tracks of the backup with no match (their state could not be restored).
     pub unmatched: usize,
 }
@@ -764,8 +775,8 @@ impl Library {
                 }
             }
         }
-        let tmp_dir = tempdir_in(&self.paths.cache)?;
-        let analysis_file = tmp_dir.join("analysis.sqlite");
+        let tmp = TempDir::new_in(&self.paths.cache)?;
+        let analysis_file = tmp.0.join("analysis.sqlite");
         // Copied straight to a file: for a large library it is hundreds of megabytes.
         let with_analysis = o.analysis && {
             let mut f = std::io::BufWriter::new(std::fs::File::create(&analysis_file)?);
@@ -774,8 +785,7 @@ impl Library {
             copied
         };
 
-        let result = (|| -> anyhow::Result<()> {
-            let mut conn = self.writer.lock().unwrap();
+        let mut rows = |conn: &mut Connection| -> anyhow::Result<()> {
             let tx = conn.transaction()?;
             let maps = Maps {
                 tracks: &p.map,
@@ -880,7 +890,6 @@ impl Library {
                 report.artist_pictures += 1;
             }
             if with_analysis {
-                tx.execute("ATTACH DATABASE ?1 AS bk", [analysis_file.to_string_lossy()])?;
                 // A row here wins unless the backup's comes from a newer analysis version.
                 // Columns by name, so a backup made before a column was added still restores.
                 report.analysis = tx.execute(
@@ -897,13 +906,23 @@ impl Library {
                 )?;
             }
             tx.commit()?;
-            if with_analysis {
-                conn.execute("DETACH DATABASE bk", [])?;
-            }
             Ok(())
-        })();
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        result?;
+        };
+        {
+            let mut conn = self.writer();
+            if with_analysis {
+                // Left attached if a restore panicked; this one could not attach its own.
+                let _ = conn.execute("DETACH DATABASE bk", []);
+                conn.execute("ATTACH DATABASE ?1 AS bk", [analysis_file.to_string_lossy()])?;
+            }
+            let result = rows(&mut conn);
+            // Whether or not it worked: every later restore uses this connection too.
+            if with_analysis && let Err(e) = conn.execute("DETACH DATABASE bk", []) {
+                tracing::warn!("the backup's analysis stays attached: {e}");
+            }
+            result?;
+        }
+        drop(tmp);
 
         // Playlists missing from the music folder, written back as they were (never over an
         // existing file, and only into folders that exist).
@@ -914,7 +933,13 @@ impl Library {
                 if !safe_playlist_path(rel) || dest.exists() || !dest.parent().is_some_and(Path::is_dir) {
                     continue;
                 }
-                vinile_playlists::write_atomic(&dest, bytes)?;
+                // The rest is restored by now: one that can't be written (a read-only music
+                // folder) doesn't undo that.
+                if let Err(e) = vinile_playlists::write_atomic(&dest, bytes) {
+                    tracing::warn!("{rel}: could not be written back: {e}");
+                    report.playlists_failed.push(rel.clone());
+                    continue;
+                }
                 written.push(dest);
                 report.playlists_written.push(rel.clone());
             }
@@ -945,6 +970,51 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same backup with another file as its analysis.
+    fn with_analysis_file(from: &Path, to: &Path, analysis: &Path) {
+        let mut z = zip::ZipArchive::new(std::fs::File::open(from).unwrap()).unwrap();
+        let mut out = zip::ZipWriter::new(std::fs::File::create(to).unwrap());
+        for i in 0..z.len() {
+            let f = z.by_index(i).unwrap();
+            if f.name() != "analysis.sqlite" {
+                out.raw_copy_file(f).unwrap();
+            }
+        }
+        out.start_file("analysis.sqlite", zip::write::FileOptions::default()).unwrap();
+        out.write_all(&std::fs::read(analysis).unwrap()).unwrap();
+        out.finish().unwrap();
+    }
+
+    #[test]
+    fn a_restore_that_fails_does_not_stop_the_next_one() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("Music");
+        std::fs::create_dir_all(&root).unwrap();
+        let (lib, _rx) = Library::open(&root, crate::AppPaths::under(&t.path().join("app")), crate::Options::default()).unwrap();
+        lib.save_analysis("some-audio", 1, 30.0, Err("test row")).unwrap();
+        let good = t.path().join("good.zip");
+        lib.export_backup(&good, &ExportOptions { analysis: true, playlists: true, settings: None }).unwrap();
+        // One whose analysis is a database without the tables, and one where it isn't a database.
+        let empty = t.path().join("empty.sqlite");
+        Connection::open(&empty).unwrap().execute_batch("CREATE TABLE other(x)").unwrap();
+        let junk = t.path().join("junk.sqlite");
+        std::fs::write(&junk, [7u8; 5000]).unwrap();
+        for bad in [empty, junk] {
+            let zip = t.path().join("bad.zip");
+            with_analysis_file(&good, &zip, &bad);
+            let b = read_backup(&zip).unwrap();
+            let p = b.preview(&lib).unwrap();
+            let all = RestoreOptions { mode: Mode::Merge, analysis: true, playlists: true };
+            assert!(lib.restore_backup(&b, &p, all).is_err());
+            lib.clear_analysis().unwrap();
+            let b = read_backup(&good).unwrap();
+            let all = RestoreOptions { mode: Mode::Merge, analysis: true, playlists: true };
+            assert_eq!(lib.restore_backup(&b, &p, all).unwrap().analysis, 1);
+        }
+        let left: Vec<_> = std::fs::read_dir(&lib.paths.cache).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".vinile-tmp")).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
 
     #[test]
     fn an_entry_past_the_limit_is_an_error_not_cut_short() {

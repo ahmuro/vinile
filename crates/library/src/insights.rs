@@ -387,7 +387,7 @@ impl crate::Library {
     /// "Probable duplicates": the user checked this group. Returns the pairs newly marked
     /// (for Undo).
     pub fn dismiss_duplicates(&self, group: &[i64]) -> anyhow::Result<Vec<(i64, i64)>> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
         let mut q = conn.prepare("INSERT OR IGNORE INTO duplicate_dismissals(a, b, at) VALUES (?1, ?2, ?3)")?;
         let mut added = Vec::new();
@@ -401,7 +401,7 @@ impl crate::Library {
 
     /// Undo of a dismissal: the pairs it marked count as unchecked again.
     pub fn undismiss_duplicates(&self, pairs: &[(i64, i64)]) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let mut q = conn.prepare("DELETE FROM duplicate_dismissals WHERE a = ?1 AND b = ?2")?;
         for (a, b) in pairs {
             q.execute([a, b])?;
@@ -411,7 +411,7 @@ impl crate::Library {
 
     /// Every checked group shows again. Returns what was there (for Undo).
     pub fn clear_duplicate_dismissals(&self) -> anyhow::Result<Vec<(i64, i64, i64)>> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let all: Vec<(i64, i64, i64)> = {
             let mut q = conn.prepare("SELECT a, b, at FROM duplicate_dismissals")?;
             q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?
@@ -422,7 +422,7 @@ impl crate::Library {
 
     /// Undo of clearing: the pairs are marked again, with their first time.
     pub fn restore_duplicate_dismissals(&self, rows: &[(i64, i64, i64)]) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         let mut q = conn.prepare("INSERT OR IGNORE INTO duplicate_dismissals(a, b, at) VALUES (?1, ?2, ?3)")?;
         for (a, b, at) in rows {
             // A track may have gone since (its pairs went with it).

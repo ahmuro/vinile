@@ -70,8 +70,9 @@ impl ArtCache {
         self.dir.join(format!("{hash}-{variant}.jpg"))
     }
 
+    /// Every variant is there, and whole (one cut short by a full disk is made again).
     pub fn is_complete(&self, hash: &str) -> bool {
-        SIZES.iter().all(|s| self.path(hash, &s.to_string()).exists()) && self.path(hash, "blur").exists()
+        SIZES.iter().all(|s| is_whole(&self.path(hash, &s.to_string()))) && is_whole(&self.path(hash, "blur"))
     }
 
     /// Decode, render all variants and compute the palette.
@@ -96,18 +97,58 @@ impl ArtCache {
     }
 }
 
+/// The JPEG ends as one does (a file cut short doesn't).
+fn is_whole(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut end = [0u8; 2];
+    std::fs::File::open(path).and_then(|mut f| f.seek(SeekFrom::End(-2)).and_then(|_| f.read_exact(&mut end))).is_ok() && end == [0xff, 0xd9]
+}
+
+/// Written beside, then renamed into place: `path` is only ever a whole picture. (Not synced
+/// to disk: a first scan writes thousands, and [`ArtCache::is_complete`] finds a broken one.)
 fn write_jpeg(path: &Path, img: &DynamicImage, quality: u8) -> anyhow::Result<()> {
+    use std::io::Write;
     let rgb = img.to_rgb8();
-    let tmp = path.with_extension("jpg.part");
-    {
-        let f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        image::codecs::jpeg::JpegEncoder::new_with_quality(f, quality).write_image(
+    let (tmp, f) = vinile_playlists::temp_file(path.parent().unwrap_or(Path::new(".")))?;
+    let write = || -> anyhow::Result<()> {
+        let mut f = std::io::BufWriter::new(f);
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, quality).write_image(
             rgb.as_raw(),
             rgb.width(),
             rgb.height(),
             image::ExtendedColorType::Rgb8,
         )?;
+        // Dropping the writer would flush it too, but not say if that failed.
+        f.flush()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    };
+    write().inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_cut_short_is_not_complete_and_is_made_again() {
+        let t = tempfile::tempdir().unwrap();
+        let art = ArtCache::new(t.path().join("art")).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(700, 700, |x, y| image::Rgb([x as u8, y as u8, 90])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        assert!(!art.is_complete("h"));
+        art.render("h", &png).unwrap();
+        assert!(art.is_complete("h"));
+        assert_eq!(std::fs::read_dir(t.path().join("art")).unwrap().count(), SIZES.len() + 1, "no temp file is left");
+        for (variant, keep) in [("640", 5000), ("blur", 1), ("104", 0)] {
+            let p = art.path("h", variant);
+            let whole = std::fs::read(&p).unwrap();
+            std::fs::write(&p, &whole[..keep]).unwrap();
+            assert!(!art.is_complete("h"), "{variant} cut to {keep} bytes");
+            art.render("h", &png).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), whole);
+        }
+        assert!(art.is_complete("h"));
     }
-    std::fs::rename(&tmp, path)?;
-    Ok(())
 }

@@ -73,7 +73,7 @@ impl Library {
 
     /// Store a result (or why there is none).
     pub fn save_analysis(&self, audio_id: &str, version: i64, seconds: f64, result: Result<&AnalysisData, &str>) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         match result {
             Ok(d) => conn.execute(
                 "INSERT OR REPLACE INTO analysis(audio_id, version, analysed_at, seconds, error, embedding, styles, moods, bliss)
@@ -90,7 +90,7 @@ impl Library {
 
     /// Forget every result ("Analyse again"), MAEST's too.
     pub fn clear_analysis(&self) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         conn.execute("DELETE FROM analysis", [])?;
         conn.execute("DELETE FROM maest", [])?;
         Ok(())
@@ -121,7 +121,7 @@ impl Library {
 
     /// Store a MAEST embedding (or why there is none).
     pub fn save_maest(&self, audio_id: &str, version: i64, seconds: f64, result: Result<&[f32], &str>) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         match result {
             Ok(e) => conn.execute(
                 "INSERT OR REPLACE INTO maest(audio_id, version, analysed_at, seconds, error, embedding) VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
@@ -213,7 +213,7 @@ impl Library {
 
     /// "Not this mood": the track is left out of that mood's radio and playlists.
     pub fn set_mood_exclusion(&self, track_id: i64, mood: &str, excluded: bool) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         if excluded {
             conn.execute("INSERT OR IGNORE INTO mood_exclusions(track_id, mood) VALUES (?1, ?2)", params![track_id, mood])?;
         } else {

@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use vinile_playback::decode::{Decoder, DecoderOptions, PcmFormat};
 
-use crate::effnet::{EffNet, Head};
+use crate::effnet::{EffNet, EffNetOutput, Head};
 use crate::gpu::Gpu;
 use crate::maest::{self, Maest};
 use crate::mel::{self, MelFrontend};
@@ -141,14 +141,24 @@ pub struct MaestAnalysis {
     pub seconds: f64,
 }
 
+/// Numbers all of them: one NaN in a track's results would spread to everything compared with
+/// it.
+fn finite(v: &[f32]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
 /// Interleaved PCM bytes → mono f32, as Essentia's `MonoMixer` does it (`(L + R) / 2`).
+/// Float samples that are no numbers (a damaged file) are silence.
 fn to_mono(bytes: &[u8], format: PcmFormat, channels: usize, out: &mut Vec<f32>) {
     out.clear();
     let sample = |b: &[u8]| -> f32 {
         match format {
             PcmFormat::S16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
             PcmFormat::S32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.0,
-            PcmFormat::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            PcmFormat::F32 => {
+                let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                if v.is_finite() { v } else { 0.0 }
+            }
         }
     };
     let w = format.bytes();
@@ -244,7 +254,8 @@ impl Analyzer {
         if cancel() {
             return Err(Cancelled.into());
         }
-        let per_window = match gpu.filter(|g| g.has_maest()).map(|g| g.run_maest(n, &windows)) {
+        let numbers = |out: Vec<f32>| if finite(&out) { Ok(out) } else { Err("the graphics card gave no numbers".to_string()) };
+        let per_window = match gpu.filter(|g| g.has_maest()).map(|g| g.run_maest(n, &windows).and_then(numbers)) {
             Some(Ok(out)) => out,
             Some(Err(e)) => {
                 tracing::debug!("{}: MAEST on the processor instead ({e})", path.display());
@@ -252,7 +263,11 @@ impl Analyzer {
             }
             None => self.maest_cpu()?.run(n, &windows, cancel)?,
         };
-        Ok(MaestAnalysis { embedding: maest::mean(n, &per_window), seconds })
+        let embedding = maest::mean(n, &per_window);
+        if !finite(&embedding) {
+            bail!("its audio gives no usable result");
+        }
+        Ok(MaestAnalysis { embedding, seconds })
     }
 
     /// Analyse one file. `cancel` is checked between decoded blocks. With `gpu`, the network
@@ -298,7 +313,7 @@ impl Analyzer {
         }
         lin.finish(&mut a16);
         to_bliss.finish(&mut |s| bliss.push(s).map_err(|e| anyhow!("bliss: {e}")))?;
-        let bliss = bliss.finish().ok().map(|a| a.as_vec());
+        let bliss = bliss.finish().ok().map(|a| a.as_vec()).filter(|b| finite(b));
         let seconds = a16.len() as f64 / mel::SAMPLE_RATE as f64;
 
         let m = self.fe.compute(&a16);
@@ -311,7 +326,8 @@ impl Analyzer {
         if cancel() {
             return Err(Cancelled.into());
         }
-        let out = match gpu.map(|g| g.run(n, &patches)) {
+        let numbers = |out: EffNetOutput| if finite(&out.embeddings) && finite(&out.styles) { Ok(out) } else { Err("the graphics card gave no numbers".to_string()) };
+        let out = match gpu.map(|g| g.run(n, &patches).and_then(numbers)) {
             Some(Ok(out)) => out,
             Some(Err(e)) => {
                 tracing::debug!("{}: on the processor instead ({e})", path.display());
@@ -323,6 +339,27 @@ impl Analyzer {
         for (i, h) in self.heads.iter().enumerate() {
             moods[i] = h.predict_mean(&out.embeddings)?;
         }
-        Ok(TrackAnalysis { embedding: out.mean_embedding(), styles: out.mean_styles(), moods, bliss, seconds })
+        let (embedding, styles) = (out.mean_embedding(), out.mean_styles());
+        if !(finite(&embedding) && finite(&styles) && finite(&moods)) {
+            bail!("its audio gives no usable result");
+        }
+        Ok(TrackAnalysis { embedding, styles, moods, bliss, seconds })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_that_are_no_numbers_are_silence() {
+        let bytes: Vec<u8> = [0.5f32, -0.25, f32::NAN, 0.5, f32::INFINITY, f32::NEG_INFINITY].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut out = Vec::new();
+        to_mono(&bytes, PcmFormat::F32, 1, &mut out);
+        assert_eq!(out, [0.5, -0.25, 0.0, 0.5, 0.0, 0.0]);
+        to_mono(&bytes, PcmFormat::F32, 2, &mut out);
+        assert_eq!(out, [0.125, 0.25, 0.0]);
+        to_mono(&bytes, PcmFormat::F32, 3, &mut out);
+        assert!(finite(&out) && out.len() == 2);
     }
 }

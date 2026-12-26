@@ -11,7 +11,10 @@ tracing.workspace = true
 vinile-playlists = { path = "../playlists" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
-lofty = "0.25"
+# Without its "id3v2_compression_support" (on by default), which inflates frames without a limit:
+# see crates/library/src/id3.rs. Every crate that uses lofty has to leave it out.
+lofty = { version = "0.26", default-features = false }
+flate2 = "1.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 walkdir = "2.5"

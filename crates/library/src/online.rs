@@ -79,7 +79,7 @@ impl Library {
 
     /// Remember what LRCLIB returned (or that it had nothing).
     pub fn store_lyrics(&self, track_id: i64, l: &CachedLyrics) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         conn.execute(
             "INSERT OR REPLACE INTO lyrics(track_id, source, synced, plain, instrumental, found, fetched_at)
              VALUES (?1, 'lrclib', ?2, ?3, ?4, ?5, ?6)",
@@ -96,7 +96,7 @@ impl Library {
     }
 
     pub fn set_lyrics_offset(&self, track_id: i64, offset_ms: i64) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         if offset_ms == 0 {
             conn.execute("DELETE FROM lyrics_offsets WHERE track_id = ?1", [track_id])?;
         } else {
@@ -156,7 +156,7 @@ impl Library {
 
     /// Record a picture (already rendered into the artwork cache), or that none was found.
     pub fn save_artist_image(&self, artist_id: i64, found: Option<(&ArtInfo, &str, &str)>) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         match found {
             Some((info, source, url)) => {
                 conn.execute(
@@ -198,21 +198,21 @@ impl Library {
 
     /// Ask fanart.tv again for artists it had no background for.
     pub fn forget_banner_misses(&self) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         conn.execute("UPDATE artist_images SET banner = NULL WHERE banner = ''", [])?;
         Ok(())
     }
 
     /// The background's file name; `Some("")`: fanart.tv has none for this artist.
     pub fn set_artist_banner(&self, artist_id: i64, file: Option<&str>) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         conn.execute("UPDATE artist_images SET banner = ?2 WHERE artist_id = ?1", params![artist_id, file])?;
         Ok(())
     }
 
     /// Forget an artist's picture so it is looked up again (or after removing a custom one).
     pub fn forget_artist_image(&self, artist_id: i64) -> anyhow::Result<()> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         conn.execute("DELETE FROM artist_images WHERE artist_id = ?1", [artist_id])?;
         Ok(())
     }
@@ -221,7 +221,7 @@ impl Library {
 
     /// Queue a play for each of these services (`lastfm`, `librefm`, `listenbrainz`).
     pub fn queue_scrobble(&self, s: &QueuedScrobble, services: &[&str]) -> anyhow::Result<()> {
-        let mut conn = self.writer.lock().unwrap();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         for service in services {
             tx.execute(
@@ -262,7 +262,7 @@ impl Library {
     }
 
     pub fn remove_scrobbles(&self, ids: &[i64]) -> anyhow::Result<()> {
-        let mut conn = self.writer.lock().unwrap();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         for id in ids {
             tx.execute("DELETE FROM scrobbles WHERE id = ?1", [id])?;
@@ -272,7 +272,7 @@ impl Library {
     }
 
     pub fn bump_scrobble_attempts(&self, ids: &[i64]) -> anyhow::Result<()> {
-        let mut conn = self.writer.lock().unwrap();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         for id in ids {
             tx.execute("UPDATE scrobbles SET attempts = attempts + 1 WHERE id = ?1", [id])?;
@@ -296,7 +296,7 @@ impl Library {
     /// Add plays from a Last.fm or Libre.fm history: (track id, started at ms, duration ms). Plays already
     /// imported (same track and time) are skipped.
     pub fn import_plays(&self, plays: &[(i64, i64, Option<i64>)]) -> anyhow::Result<usize> {
-        let mut conn = self.writer.lock().unwrap();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         let mut added = 0;
         for (track, at, dur) in plays {
@@ -321,7 +321,7 @@ impl Library {
 
     /// Remove every imported play (undo an import).
     pub fn remove_imported_plays(&self) -> anyhow::Result<usize> {
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         Ok(conn.execute("DELETE FROM play_events WHERE end_reason = 'imported'", [])?)
     }
 }

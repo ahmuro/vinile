@@ -157,7 +157,10 @@ impl Gpu {
         let hello = match hello_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(h)) => h,
             Ok(Err(e)) => {
-                let _ = child.lock().unwrap().wait();
+                // It has ended, or said something else than hello and may stay for ever.
+                let mut c = child.lock().unwrap();
+                let _ = c.kill();
+                let _ = c.wait();
                 return Err(e);
             }
             Err(_) => {
@@ -199,7 +202,8 @@ impl Gpu {
             return Err(format!("{n} patches are more than the helper takes"));
         }
         match self.call(proto::RUN, n, &patches[..n * proto::PATCH])? {
-            Output::EffNet(o) => Ok(o),
+            Output::EffNet(o) if o.patches == n => Ok(o),
+            Output::EffNet(o) => Err(format!("the graphics card helper answered for {} patches out of {n}", o.patches)),
             Output::Maest(_) => Err("the graphics card helper answered the wrong question".into()),
         }
     }
@@ -214,18 +218,22 @@ impl Gpu {
             return Err(format!("{n} windows are more than the helper takes"));
         }
         match self.call(proto::RUN_MAEST, n, &windows[..n * proto::MAEST_WINDOW])? {
-            Output::Maest(o) => Ok(o),
+            Output::Maest(o) if o.len() == n * MAEST_DIM => Ok(o),
+            Output::Maest(o) => Err(format!("the graphics card helper answered for {} windows out of {n}", o.len() / MAEST_DIM)),
             Output::EffNet(_) => Err("the graphics card helper answered the wrong question".into()),
         }
     }
 
     fn call(&self, tag: u32, n: usize, input: &[f32]) -> Result<Output, String> {
-        if let Some(f) = self.failure() {
-            return Err(f);
-        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = sync_channel(1);
         self.shared.pending.lock().unwrap().insert(id, tx);
+        // Asked only now: `Shared::fail` notes the failure, then answers those waiting, so one
+        // that comes at any moment is either seen here or answers this call.
+        if let Some(f) = self.failure() {
+            self.shared.pending.lock().unwrap().remove(&id);
+            return Err(f);
+        }
         let mut frame = Vec::with_capacity(20 + input.len() * 4);
         let send = proto::write_frame(&mut frame, tag, &[&proto::run_header(id, n), proto::as_bytes(input)])
             .ok()
@@ -267,16 +275,8 @@ impl Gpu {
         let t = Instant::now();
         let on_cpu = cpu.run(n, &input).map_err(|e| NotUsed::Unavailable(format!("{e:#}")))?;
         let cpu_rate = n as f64 / t.elapsed().as_secs_f64();
-        for i in 0..n {
-            let c = cosine(&on_card.embeddings[i * EMBEDDING_DIM..(i + 1) * EMBEDDING_DIM], &on_cpu.embeddings[i * EMBEDDING_DIM..(i + 1) * EMBEDDING_DIM]);
-            let d = on_card.styles[i * STYLE_DIM..(i + 1) * STYLE_DIM]
-                .iter()
-                .zip(&on_cpu.styles[i * STYLE_DIM..(i + 1) * STYLE_DIM])
-                .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
-            if c < 0.9999 || d > 0.002 {
-                return Err(NotUsed::Failed(format!("{} gives different results than the processor", self.hello.name)));
-            }
+        if !same_results(&on_card, &on_cpu) {
+            return Err(NotUsed::Failed(format!("{} gives different results than the processor", self.hello.name)));
         }
         let n = 4 * self.hello.batch.max(16);
         let input = test_patches(n, 2);
@@ -303,17 +303,35 @@ impl Gpu {
         if reference.len() != on_card.len() {
             return Err(NotUsed::Unavailable("no processor result to check MAEST against".into()));
         }
-        let mut worst = 1f32;
-        for (a, b) in on_card.as_chunks::<MAEST_DIM>().0.iter().zip(reference.as_chunks::<MAEST_DIM>().0) {
-            // The class token and the token average apart: each must agree.
-            worst = worst.min(cosine(&a[..768], &b[..768])).min(cosine(&a[768..], &b[768..]));
-        }
+        let worst = worst_cosine(&on_card, reference);
         tracing::info!("MAEST on the graphics card vs the processor: cosine {worst:.6}");
-        if worst < MAEST_MIN_COSINE {
-            return Err(NotUsed::Failed(format!("{} gives different MAEST results than the processor", self.hello.name)));
+        if worst >= MAEST_MIN_COSINE {
+            Ok(())
+        } else {
+            Err(NotUsed::Failed(format!("{} gives different MAEST results than the processor", self.hello.name)))
         }
-        Ok(())
     }
+}
+
+/// The card's results are the processor's, within float rounding. Both comparisons are true
+/// only of numbers: a card that gives NaN doesn't pass.
+fn same_results(card: &EffNetOutput, cpu: &EffNetOutput) -> bool {
+    card.embeddings.len() == cpu.embeddings.len()
+        && card.styles.len() == cpu.styles.len()
+        && card.embeddings.as_chunks::<EMBEDDING_DIM>().0.iter().zip(cpu.embeddings.as_chunks::<EMBEDDING_DIM>().0).all(|(a, b)| cosine(a, b) >= 0.9999)
+        && card.styles.iter().zip(&cpu.styles).all(|(a, b)| (a - b).abs() <= 0.002)
+}
+
+/// How far apart the two are at worst, over all windows: NaN if any of it is.
+fn worst_cosine(card: &[f32], cpu: &[f32]) -> f32 {
+    card.as_chunks::<MAEST_DIM>()
+        .0
+        .iter()
+        .zip(cpu.as_chunks::<MAEST_DIM>().0)
+        // The class token and the token average apart: each must agree.
+        .flat_map(|(a, b)| [cosine(&a[..768], &b[..768]), cosine(&a[768..], &b[768..])])
+        // (`f32::min` would pass over a NaN.)
+        .fold(1f32, |worst, c| if worst.is_nan() || c >= worst { worst } else { c })
 }
 
 /// How close the card's MAEST embeddings must be to the processor's (float rounding over 12
@@ -422,4 +440,111 @@ fn test_patches(n: usize, seed: u64) -> Vec<f32> {
             (2.5 * (1.0 - band) + (x % 1000) as f32 / 1000.0).max(0.0)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn results_that_are_no_numbers_never_pass_the_checks() {
+        let cpu = EffNetOutput {
+            patches: 2,
+            embeddings: (0..2 * EMBEDDING_DIM).map(|i| (i as f32 * 0.37).sin()).collect(),
+            styles: (0..2 * STYLE_DIM).map(|i| (i % 10) as f32 / 10.0).collect(),
+        };
+        let with = |change: &dyn Fn(&mut EffNetOutput)| {
+            let mut o = EffNetOutput { patches: 2, embeddings: cpu.embeddings.clone(), styles: cpu.styles.clone() };
+            change(&mut o);
+            same_results(&o, &cpu)
+        };
+        assert!(with(&|_| {}));
+        assert!(with(&|o| o.styles[3] += 0.001));
+        assert!(!with(&|o| o.styles[3] += 0.01));
+        assert!(!with(&|o| o.embeddings[..EMBEDDING_DIM].reverse()));
+        // One value, or every one.
+        assert!(!with(&|o| o.styles[2 * STYLE_DIM - 1] = f32::NAN));
+        assert!(!with(&|o| o.embeddings[EMBEDDING_DIM + 5] = f32::NAN));
+        assert!(!with(&|o| o.embeddings[0] = f32::INFINITY));
+        assert!(!with(&|o| {
+            o.embeddings.fill(f32::NAN);
+            o.styles.fill(f32::NAN);
+        }));
+
+        let cpu: Vec<f32> = (0..2 * MAEST_DIM).map(|i| (i as f32 * 0.11).cos()).collect();
+        assert!(worst_cosine(&cpu, &cpu) >= MAEST_MIN_COSINE);
+        for i in [0, 800, MAEST_DIM, 2 * MAEST_DIM - 1] {
+            let mut card = cpu.clone();
+            card[i] = f32::NAN;
+            assert!(worst_cosine(&card, &cpu).is_nan(), "NaN at {i}");
+        }
+    }
+
+    /// Start a helper that is a shell script: `says` are the frames it can print, as files
+    /// "0", "1"…, and `does` is what it does with them. It stays until it is ended.
+    fn start_script(says: &[Vec<u8>], does: &str) -> (Result<Gpu, NotUsed>, Duration) {
+        use std::os::unix::fs::PermissionsExt;
+        // One at a time: a program that another thread still has open for writing can't start.
+        static ONE: Mutex<u64> = Mutex::new(0);
+        let mut n = ONE.lock().unwrap();
+        *n += 1;
+        let dir = std::env::temp_dir().join(format!("vinile-gpu-test-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, f) in says.iter().enumerate() {
+            std::fs::write(dir.join(i.to_string()), f).unwrap();
+        }
+        let helper = dir.join("helper");
+        // (The files are read before it is known to have started: they can go after that.)
+        std::fs::write(&helper, format!("#!/bin/sh\ncd '{}'\nexec 3<1\n{does}\nexec sleep 20\n", dir.display())).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Instant::now();
+        let r = Gpu::start(&helper, Path::new("none"), None, &dir.join("cache"));
+        let took = t.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        (r, took)
+    }
+
+    fn frame(tag: u32, parts: &[&[u8]]) -> Vec<u8> {
+        let mut f = Vec::new();
+        proto::write_frame(&mut f, tag, parts).unwrap();
+        f
+    }
+
+    fn hello() -> Vec<u8> {
+        frame(proto::HELLO, &[&Hello { name: "a script".into(), batch: 16, ..Default::default() }.encode()])
+    }
+
+    #[test]
+    fn a_helper_that_starts_with_nonsense_is_ended_not_waited_for() {
+        let (r, took) = start_script(&[b"something else entirely, long enough to be a frame".to_vec(), Vec::new()], "cat 0");
+        assert!(matches!(r, Err(NotUsed::Failed(_))), "{:?}", r.err());
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    #[test]
+    fn an_answer_for_fewer_patches_than_asked_is_an_error() {
+        // The right question (the first call is number 1), but one patch of the two.
+        let one = vec![0.5f32; STYLE_DIM + EMBEDDING_DIM];
+        let answer = frame(proto::RESULT, &[&proto::run_header(1, 1), proto::as_bytes(&one)]);
+        let (gpu, _) = start_script(&[hello(), answer], "cat 0; head -c 100 >/dev/null; cat <&3");
+        let r = gpu.unwrap().run(2, &test_patches(2, 1)).map(|o| o.patches);
+        assert!(r.as_ref().is_err_and(|e| e.contains("1 patches out of 2")), "{r:?}");
+    }
+
+    #[test]
+    fn a_call_after_the_helper_failed_is_told_at_once() {
+        let (gpu, _) = start_script(&[hello(), Vec::new()], "cat 0");
+        let gpu = gpu.unwrap();
+        // Two calls wait for an answer when it is ended; one comes after.
+        let t = Instant::now();
+        std::thread::scope(|s| {
+            let waiting = [1, 2].map(|n| s.spawn({ let gpu = &gpu; move || gpu.run(n, &test_patches(n, 1)).is_err() }));
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = gpu.child.lock().unwrap().kill();
+            assert!(waiting.into_iter().all(|w| w.join().unwrap()));
+        });
+        assert!(gpu.run(1, &test_patches(1, 1)).is_err());
+        assert!(gpu.shared.pending.lock().unwrap().is_empty());
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
 }

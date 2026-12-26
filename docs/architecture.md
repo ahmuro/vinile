@@ -43,16 +43,16 @@ There is no async runtime. The GTK main loop runs the UI; everything else is a p
 - **Player:** one control thread owns the queue, the decoders and the transport. It emits `PlayerEvent`s (track changed, position, state, errors, finished playbacks). A separate PipeWire thread owns the stream and its real-time callback, which never locks or allocates.
 - **Online:** three workers (lyrics, artist pictures, scrobbling) that share one reply channel.
 - **Analysis:** worker threads in the idle CPU class (`SCHED_IDLE`) with idle disk priority, plus the optional `vinile-gpu` process.
-- **Short-lived threads** do one-off work and hand the result back to the main loop: computing Insights, writing and reading backups, applying a replacement, starting the graphics-card helper, downloading MAEST. Mixes are quick enough for the main loop (49 in about 60 ms).
+- **Short-lived threads** do one-off work and hand the result back to the main loop: starting the graphics-card helper, downloading MAEST, and, through `background::run`, computing Insights, writing and reading backups, applying a replacement, reading a track's tags for the info panel, taking a picture you chose. Mixes are quick enough for the main loop (49 in about 60 ms).
 
 SQLite runs in WAL mode with one writer connection and any number of readers, so the UI's reads never wait for a scan.
 
-**Damaged files** must not stop a thread. The scan's per-file step (`Library::scan_one`), the decoder's calls into Symphonia (`decode::guarded`) and each analysis job catch a panic and turn it into an error for that one file. The scan reports the file as unreadable, analysis marks it failed (not retried until the version changes), and playback skips it. Box walkers check every size read from a file against what is left of it. Pictures are decoded with a 16,384 px limit per side (`artwork::decode`/`open`).
+**Damaged files** must not stop a thread. The scan's per-file step (`Library::scan_one`), the decoder's calls into Symphonia (`decode::guarded`) and each analysis job catch a panic and turn it into an error for that one file. The scan reports the file as unreadable, analysis marks it failed (not retried until the version changes), and playback skips it. Everything else that runs on a thread and is waited for goes through `vinile_library::contained`, which turns a panic into an error: a whole scan (`LibraryEvent::ScanFailed`), a batch from the watcher, `background::run`. Box walkers check every size read from a file against what is left of it. Pictures are decoded with a 16,384 px limit per side (`artwork::decode`/`open`).
 
 ## Library
 
 **Scan and reconcile** (`sync`):
-- The first scan reads every file with lofty (read-only). A lenient MP4 reader recovers tags that lofty drops when an atom flagged UTF-8 holds Latin-1 bytes.
+- The first scan reads every file with lofty (read-only), always through `tags::open`: it keeps the memory tags take within limits (`id3`, for compressed or very large ID3v2 frames in MP3s). A lenient MP4 reader recovers tags that lofty drops when an atom flagged UTF-8 holds Latin-1 bytes.
 - It takes technical details from the codec, stores the embedded covers once per distinct image, and renders them into the artwork cache with their palette colours.
 - Later starts compare size, mtime and inode, and read again only what changed.
 - The watcher feeds the same code with small batches of changed paths. A file that is still being copied is retried with backoff.
@@ -74,7 +74,8 @@ SQLite runs in WAL mode with one writer connection and any number of readers, so
 
 **Playlists** (`edit`, with `vinile-playlists`):
 - Every edit re-reads the `.m3u8`, applies the change to that fresh copy and writes it atomically, keeping every other line as it was.
-- Renames of audio files rewrite the entries that named them, when the setting is on.
+- Renames of audio files rewrite the entries that named them, when the setting is on. A playlist that can't be written is left as it is.
+- `Library::playlist_files` is held from reading a playlist to writing it back, by edits and repairs alike (they run on different threads). It is taken before the writer connection, never after it.
 
 ### Database
 
@@ -103,7 +104,7 @@ One zip, written atomically by `backup`. It holds `manifest.json`, `user_state.j
 A restore:
 1. Reads the zip. Each entry held in memory is limited to 1 GiB and all of them to 2 GiB together; going past a limit is an error, never a silently shortened entry. The analysis database is copied straight to a temporary file (up to 16 GiB) and merged by column name.
 2. Matches tracks by audio id, MusicBrainz id, path (including the replacement log's old ids and paths), then artist + title + duration within 2 s.
-3. Shows the preview, then merges or replaces.
+3. Shows the preview, then matches again (a scan meanwhile may have changed ids) and merges or replaces.
 
 ## Playback
 
@@ -182,7 +183,7 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 | Page building blocks | `list.rs` (every page is one virtualized `GtkListView`), `hero.rs`, `table.rs` (the track table), `cards.rs`, `chart.rs`, `widgets.rs`, `backdrop.rs` |
 | Shell | `sidebar.rs`, `bar.rs`, `panels.rs` (info and queue), `lyrics.rs`, `menu.rs`, `dialogs.rs`, `coverview.rs` |
 | Playback glue | `player.rs`, `source.rs` (where the title leads), `resume.rs`, `radio.rs`, `mpris.rs` |
-| Background features | `analysis.rs`, `online.rs`, `mixes.rs`, `backup.rs`, `replacements.rs`, `liked.rs` |
+| Background features | `background.rs` (work off the main thread), `analysis.rs`, `online.rs`, `mixes.rs`, `backup.rs`, `replacements.rs`, `liked.rs` |
 | Look | `style.css`, `palette.rs` (artwork colours in OKLab), `art.rs`, `genres.rs`, `data/icons/` |
 | State | `settings.rs` (`settings.json`), `secrets.rs` |
 | Checks | `selftest.rs` (`--selftest`, `--playcheck`, `--mixcheck`) |

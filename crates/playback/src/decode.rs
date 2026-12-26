@@ -12,6 +12,7 @@
 //! AAC via the iTunes `iTunSMPB` tag, which this module reads and applies itself.
 
 use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use symphonia::core::audio::{Audio, GenericAudioBufferRef};
@@ -87,6 +88,14 @@ pub struct DecoderOptions {
     pub gain: Option<f32>,
 }
 
+/// Sample rates music comes in, with room to spare (the highest, 768 kHz, is DSD turned into
+/// PCM). Everything after the decoder is sized by the rate and the channels, and those are only
+/// numbers in the file: at "1 Hz" the resampler for analysis would make 16,000 samples of each
+/// one, and at "4 GHz" the playback buffer would not fit in memory.
+const RATES: std::ops::RangeInclusive<u32> = 1_000..=768_000;
+/// More than any real layout has (22.2 surround is 24).
+const MAX_CHANNELS: usize = 32;
+
 pub struct Decoder {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
@@ -135,8 +144,11 @@ impl Decoder {
 
     fn open_unguarded(path: &Path, opts: DecoderOptions) -> Result<Self, DecodeError> {
         // Read-only open; the music library is never written to.
-        let file = File::open(path)?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut file = File::open(path)?;
+        let start = after_id3(&mut file)?;
+        file.rewind()?;
+        let mut mss = MediaSourceStream::new(Box::new(file), Default::default());
+        mss.seek(SeekFrom::Start(start))?;
 
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -180,13 +192,14 @@ impl Decoder {
         // there (playing it at that rate halves the speed).
         let dparams = decoder.codec_params();
         let rate = dparams.sample_rate.or(codec_params.sample_rate).ok_or(DecodeError::NoTrack)?;
-        let channels = dparams.channels.as_ref().or(codec_params.channels.as_ref()).map(|c| c.count()).unwrap_or(2) as u16;
-        if rate == 0 {
-            return Err(DecodeError::Corrupt("no sample rate"));
+        let channels = dparams.channels.as_ref().or(codec_params.channels.as_ref()).map(|c| c.count()).unwrap_or(2);
+        if !RATES.contains(&rate) {
+            return Err(DecodeError::Corrupt("its sample rate makes no sense"));
         }
-        if channels == 0 {
-            return Err(DecodeError::Corrupt("no channels"));
+        if !(1..=MAX_CHANNELS).contains(&channels) {
+            return Err(DecodeError::Corrupt("its number of channels makes no sense"));
         }
+        let channels = channels as u16;
 
         let gain = opts.gain.filter(|g| (g - 1.0).abs() > 1e-6);
         let format_out = if gain.is_some() {
@@ -469,6 +482,111 @@ fn interleave<S, const N: usize>(
     for i in start..end {
         for p in &planes {
             out.extend_from_slice(&enc(p[i]));
+        }
+    }
+}
+
+/// Where the ID3v2 tags at the start of a file end (there may be several); 0 without any.
+/// Symphonia would look for the audio byte by byte from the start of the file, and give up
+/// after 1 MB: a song with a large cover would not play. On the way it could also take a piece
+/// of the picture for audio.
+fn after_id3(f: &mut File) -> io::Result<u64> {
+    let len = f.metadata()?.len();
+    let mut pos = 0;
+    loop {
+        let mut h = [0u8; 10];
+        f.seek(SeekFrom::Start(pos))?;
+        match f.read_exact(&mut h) {
+            Ok(()) if &h[..3] == b"ID3" => {}
+            Err(e) if e.kind() != io::ErrorKind::UnexpectedEof => return Err(e),
+            _ => return Ok(pos),
+        }
+        let size = h[6..].iter().fold(0, |n, b| n << 7 | u64::from(b & 0x7f));
+        let footer = if h[5] & 0x10 != 0 { 10 } else { 0 };
+        let end = pos + 10 + size + footer;
+        // A tag that says it is longer than the file: Symphonia's search may still find the audio.
+        if end >= len {
+            return Ok(pos);
+        }
+        pos = end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 16-bit WAV that says it has this rate and these channels, whatever they are.
+    fn wav(rate: u32, channels: u16) -> Vec<u8> {
+        let data = [0u8; 4096];
+        let align = channels.wrapping_mul(2);
+        let mut f = b"RIFF".to_vec();
+        f.extend((36 + data.len() as u32).to_le_bytes());
+        f.extend(b"WAVEfmt ");
+        f.extend(16u32.to_le_bytes());
+        f.extend([1, channels].map(u16::to_le_bytes).concat());
+        f.extend([rate, rate.wrapping_mul(align as u32)].map(u32::to_le_bytes).concat());
+        f.extend([align, 16].map(u16::to_le_bytes).concat());
+        f.extend(b"data");
+        f.extend((data.len() as u32).to_le_bytes());
+        f.extend(data);
+        f
+    }
+
+    #[test]
+    fn a_rate_or_channel_count_that_makes_no_sense_is_refused() {
+        let p = std::env::temp_dir().join(format!("vinile-decode-{}.wav", std::process::id()));
+        let open = |rate, channels| {
+            std::fs::write(&p, wav(rate, channels)).unwrap();
+            Decoder::open(&p, DecoderOptions::default()).map(|d| d.info().spec)
+        };
+        for rate in [8_000, 44_100, 192_000, 768_000] {
+            assert_eq!(open(rate, 2).unwrap().rate, rate);
+        }
+        assert_eq!(open(48_000, 8).unwrap().channels, 8);
+        let refused = [(0, 2), (1, 2), (999, 1), (768_001, 2), (u32::MAX, 2), (44_100, 0), (44_100, 33), (44_100, 2_000)].map(|(r, c)| open(r, c).is_err());
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(refused, [true; 8]);
+    }
+
+    /// `n` silent MP3 frames: 128 kbps, at 44.1 kHz or (`rate` = 4) 48 kHz.
+    fn mp3(rate: u8, n: usize) -> Vec<u8> {
+        let mut frame = vec![0u8; if rate == 4 { 384 } else { 417 }];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90 | rate, 0x64]);
+        frame.repeat(n)
+    }
+
+    fn id3(body: &[u8], says: usize) -> Vec<u8> {
+        let size = [21, 14, 7, 0].map(|s| (says >> s & 0x7f) as u8);
+        [b"ID3\x04\0\0", &size[..], body].concat()
+    }
+
+    #[test]
+    fn the_audio_is_found_after_tags_of_any_size() {
+        let p = std::env::temp_dir().join(format!("vinile-decode-id3-{}.mp3", std::process::id()));
+        let decode = |parts: &[&[u8]]| {
+            std::fs::write(&p, parts.concat()).unwrap();
+            let mut d = Decoder::open(&p, DecoderOptions::default()).map_err(|e| e.to_string())?;
+            let (mut out, rate) = (Vec::new(), d.info().spec.rate);
+            while d.next_block(&mut out).map_err(|e| e.to_string())?.is_some() {}
+            Ok::<_, String>((rate, out.len()))
+        };
+        let audio = mp3(0, 40);
+        let plain = decode(&[&audio]);
+        assert_eq!(plain.as_ref().map(|p| p.0), Ok(44_100));
+        let large = vec![0u8; 3 << 20];
+        // What a picture can hold by chance: something that looks just like audio.
+        let lookalike = [vec![1; 100], mp3(4, 20)].concat();
+        let got = [
+            decode(&[&id3(&large, large.len()), &audio]),
+            decode(&[&id3(&lookalike, lookalike.len()), &audio]),
+            decode(&[&id3(&large, large.len()), &id3(&lookalike, lookalike.len()), &audio]),
+            // One that says it is longer than the file.
+            decode(&[&id3(&[], 200 << 20), &audio]),
+        ];
+        let _ = std::fs::remove_file(&p);
+        for (i, g) in got.iter().enumerate() {
+            assert_eq!(g, &plain, "file {i}");
         }
     }
 }

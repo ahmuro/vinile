@@ -185,11 +185,21 @@ pub fn info_panel(app: &Rc<App>, idx: Option<usize>, playing: Option<SourceInfo>
             ]));
         }
 
-    let tags = read_tags(&t.path);
-    if !tags.is_empty() {
-        body.append(&label("TAGS", "sn-kv-head"));
-        body.append(&kv_grid(&tags));
-    }
+    // Read off the main thread: neither a slow disk nor a damaged file may hold up the window.
+    let tags = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.append(&tags);
+    let (path, tags) = (t.path.clone(), tags.downgrade());
+    crate::background::run(
+        move || Ok(read_tags(&path)),
+        move |r| {
+            if let (Some(b), Ok(rows)) = (tags.upgrade(), r)
+                && !rows.is_empty()
+            {
+                b.append(&label("TAGS", "sn-kv-head"));
+                b.append(&kv_grid(&rows));
+            }
+        },
+    );
     let actions: Vec<gtk::Widget> = {
         let b = icon_button("folder-open-symbolic", "Open containing folder", &["small"]);
         let (a, p) = (Rc::downgrade(app), t.path.clone());
@@ -329,7 +339,7 @@ fn sound_section(app: &Rc<App>, store: &Store, idx: usize, body: &gtk::Box) {
 /// Every text tag in the file, read now (the file may have changed since the scan).
 fn read_tags(path: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if let Ok(tagged) = lofty::read_from_path(path)
+    if let Ok(tagged) = vinile_library::tags::open(path)
         && let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             for item in tag.items() {
                 let Some(v) = item.value().text() else { continue };

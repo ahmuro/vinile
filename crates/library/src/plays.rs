@@ -81,7 +81,7 @@ impl Library {
     /// Store one playback; returns how it was classified.
     pub fn record_play(&self, e: &PlayEvent) -> anyhow::Result<Outcome> {
         let o = classify(e.ms_played, e.duration_ms, e.end);
-        let conn = self.writer.lock().unwrap();
+        let conn = self.writer();
         conn.execute(
             "INSERT INTO play_events(track_id, started_at, ms_played, duration_ms, context, end_reason, counted, skipped)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

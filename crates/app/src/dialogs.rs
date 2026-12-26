@@ -174,15 +174,20 @@ pub fn change_cover(app: &Rc<App>, pid: i64) {
         let dir = app.lib.paths().data.join("playlist-covers");
         let name = format!("{pid}-{}.jpg", glib::real_time());
         let out = dir.join(&name);
-        let saved = std::fs::create_dir_all(&dir).map_err(anyhow::Error::from).and_then(|_| {
-            let img = vinile_library::artwork::open(&path)?;
-            let img = img.resize_to_fill(640, 640, image::imageops::FilterType::Lanczos3).to_rgb8();
-            img.save_with_format(&out, image::ImageFormat::Jpeg)?;
-            Ok(())
-        });
-        match saved {
-            Ok(()) => app.set_playlist_cover(pid, Some(name)),
-            Err(e) => app.toast(&format!("Could not use that image: {e}")),
-        }
+        let a = Rc::downgrade(&app);
+        crate::background::run(
+            move || {
+                std::fs::create_dir_all(&dir)?;
+                let img = vinile_library::artwork::open(&path)?;
+                crate::art::save_jpeg(&img.resize_to_fill(640, 640, image::imageops::FilterType::Lanczos3).to_rgb8(), &out)
+            },
+            move |saved| {
+                let Some(app) = a.upgrade() else { return };
+                match saved {
+                    Ok(()) => app.set_playlist_cover(pid, Some(name)),
+                    Err(e) => app.toast(&format!("Could not use that image: {e}")),
+                }
+            },
+        );
     });
 }

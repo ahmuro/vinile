@@ -5,7 +5,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -30,22 +29,15 @@ fn in_background<T: Send + 'static>(
     work: impl FnOnce(&Library) -> anyhow::Result<T> + Send + 'static,
     done: impl FnOnce(&Rc<App>, anyhow::Result<T>) + 'static,
 ) {
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    let lib: Arc<Library> = app.lib.clone();
-    if std::thread::Builder::new().name("vinile-replace".into()).spawn(move || drop(tx.send(work(&lib)))).is_err() {
-        return;
-    }
-    let (a, mut done) = (Rc::downgrade(app), Some(done));
-    glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
-        Ok(r) => {
-            if let (Some(app), Some(f)) = (a.upgrade(), done.take()) {
-                f(&app, r);
+    let (lib, a) = (app.lib.clone(), Rc::downgrade(app));
+    crate::background::run(
+        move || work(&lib),
+        move |r| {
+            if let Some(app) = a.upgrade() {
+                done(&app, r);
             }
-            glib::ControlFlow::Break
-        }
-        Err(crossbeam_channel::TryRecvError::Empty) => glib::ControlFlow::Continue,
-        Err(_) => glib::ControlFlow::Break,
-    });
+        },
+    );
 }
 
 /// Queue items of the old file, and of the id the new file had, play the new file as the track.
@@ -128,27 +120,33 @@ pub fn undo(app: &Rc<App>, list: Vec<Replacement>) {
     let ids: Vec<i64> = list.iter().map(|r| r.id).collect();
     in_background(
         app,
-        move |lib| {
-            let mut back = Vec::new();
-            for id in ids {
-                back.push(lib.undo_replacement(id)?);
-            }
-            Ok(back)
-        },
+        // Each on its own: one that can't be undone leaves the others to be.
+        move |lib| Ok(ids.into_iter().map(|id| lib.undo_replacement(id)).collect::<Vec<_>>()),
         move |app, r| {
-            // Queue items now playing the new file under the old track's id become the new
-            // file's own track again (the undone ones, as far as it got).
-            if let Ok(back) = &r {
-                for (rep, &n) in list.iter().zip(back) {
-                    if let Some(p) = app.player.get() {
-                        p.send(Command::Remap { ids: vec![rep.track_id], to: QueueItem { track_id: n, path: app.lib.root().join(&rep.new_path) } });
+            let (mut undone, mut problem) = (0, None);
+            match r {
+                Ok(results) => {
+                    for (rep, r) in list.iter().zip(results) {
+                        match r {
+                            // Queue items now playing the new file under the old track's id
+                            // become the new file's own track again.
+                            Ok(n) => {
+                                undone += 1;
+                                if let Some(p) = app.player.get() {
+                                    p.send(Command::Remap { ids: vec![rep.track_id], to: QueueItem { track_id: n, path: app.lib.root().join(&rep.new_path) } });
+                                }
+                            }
+                            Err(e) => problem = Some(e),
+                        }
                     }
                 }
+                Err(e) => problem = Some(e),
             }
             changed(app);
-            match r {
-                Ok(_) => app.toast(if list.len() == 1 { "Undone. The new file is a track of its own again." } else { "Undone. The new files are tracks of their own again." }),
-                Err(e) => app.toast(&format!("Couldn't undo: {e}")),
+            match problem {
+                None => app.toast(if list.len() == 1 { "Undone. The new file is a track of its own again." } else { "Undone. The new files are tracks of their own again." }),
+                Some(e) if undone == 0 => app.toast(&format!("Couldn't undo: {e}")),
+                Some(e) => app.toast(&format!("Undone for {undone} of {}. The rest couldn't be: {e}", plural(list.len(), "file", "files"))),
             }
         },
     );

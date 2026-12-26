@@ -2,9 +2,9 @@
 //!
 //! Changes made by taggers, file managers or sync tools (in-place writes, temp-file + rename,
 //! deletes, moves) show up in the database within ~1–2 s. Files that cannot be read yet (still
-//! being copied) are retried with backoff.
+//! being copied), and changes that could not be saved, are retried with backoff.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use notify::RecursiveMode;
 use notify_debouncer_full::{new_debouncer, DebounceEventResult};
 
 use crate::sync::kind_of;
-use crate::{Library, LibraryEvent};
+use crate::{Library, LibraryEvent, contained};
 
 const DEBOUNCE: Duration = Duration::from_millis(600);
 const RETRY_DELAYS: [u64; 5] = [1, 2, 4, 8, 16];
@@ -55,9 +55,32 @@ pub fn start(lib: Arc<Library>) -> anyhow::Result<Watcher> {
     Ok(Watcher { _debouncer: debouncer, stop: stop_tx })
 }
 
+/// Paths to try again: path → (attempt, due).
+type Retries = HashMap<PathBuf, (usize, Instant)>;
+
+/// Note how a batch went. `again`: the paths of it to try again, each a little later than the
+/// last time, and given up after [`RETRY_DELAYS`]. The rest are done with.
+fn settle(retries: &mut Retries, batch: &[PathBuf], again: &[PathBuf], now: Instant) {
+    let again: HashSet<&PathBuf> = again.iter().collect();
+    for p in batch.iter().filter(|p| !again.contains(p)) {
+        retries.remove(p);
+    }
+    for p in again {
+        let attempt = retries.get(p).map_or(0, |(a, _)| a + 1);
+        match RETRY_DELAYS.get(attempt) {
+            Some(secs) => {
+                retries.insert(p.clone(), (attempt, now + Duration::from_secs(*secs)));
+            }
+            None => {
+                retries.remove(p);
+                tracing::warn!("giving up on {}, after several tries", p.display());
+            }
+        }
+    }
+}
+
 fn worker(lib: Arc<Library>, rx: Receiver<Vec<PathBuf>>, stop: Receiver<()>) {
-    // path → (attempt, due)
-    let mut retries: HashMap<PathBuf, (usize, Instant)> = HashMap::new();
+    let mut retries = Retries::new();
     loop {
         let timeout = retries.values().map(|(_, due)| due.saturating_duration_since(Instant::now())).min();
         let mut batch: Vec<PathBuf> = select! {
@@ -77,27 +100,41 @@ fn worker(lib: Arc<Library>, rx: Receiver<Vec<PathBuf>>, stop: Receiver<()>) {
         if batch.is_empty() {
             continue;
         }
-        match lib.apply(&batch, false) {
+        match contained(|| lib.apply(&batch, false)) {
             Ok(report) => {
-                for p in &batch {
-                    if !report.retry.contains(p) {
-                        retries.remove(p);
-                    }
-                }
-                for p in &report.retry {
-                    let attempt = retries.get(p).map(|(a, _)| a + 1).unwrap_or(0);
-                    if attempt < RETRY_DELAYS.len() {
-                        retries.insert(p.clone(), (attempt, Instant::now() + Duration::from_secs(RETRY_DELAYS[attempt])));
-                    } else {
-                        retries.remove(p);
-                        tracing::warn!("giving up on unreadable file {}", p.display());
-                    }
-                }
+                settle(&mut retries, &batch, &report.retry, Instant::now());
                 if !report.is_empty() || !report.playlists_repaired.is_empty() {
                     lib.emit(LibraryEvent::Changed(Box::new(report)));
                 }
             }
-            Err(e) => tracing::error!("applying file changes failed: {e:#}"),
+            // Nothing of it was saved (a full disk, say): all of it again, later.
+            Err(e) => {
+                tracing::error!("applying file changes failed: {e:#}");
+                settle(&mut retries, &batch, &batch, Instant::now());
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_that_fails_waits_longer_each_time_then_stops() {
+        let (a, b) = (PathBuf::from("a.mp3"), PathBuf::from("b.mp3"));
+        // The same path twice (it had a new event while a retry was due) counts once.
+        let batch = [a.clone(), b.clone(), a.clone()];
+        let mut r = Retries::new();
+        let now = Instant::now();
+        for (n, secs) in RETRY_DELAYS.iter().enumerate() {
+            settle(&mut r, &batch, &batch, now);
+            assert_eq!(r[&a], (n, now + Duration::from_secs(*secs)), "never due at once");
+        }
+        // One of them works: only the other is given up.
+        settle(&mut r, &batch, std::slice::from_ref(&b), now);
+        assert!(r.is_empty());
+        settle(&mut r, &batch, std::slice::from_ref(&b), now);
+        assert_eq!(r.keys().collect::<Vec<_>>(), [&b]);
     }
 }

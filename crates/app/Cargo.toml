@@ -10,7 +10,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_20"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
-lofty = "0.25"
+# (No default features: see the library's Cargo.toml.)
+lofty = { version = "0.26", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 vinile-library = { path = "../library" }
 vinile-playlists = { path = "../playlists" }

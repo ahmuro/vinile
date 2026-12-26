@@ -52,19 +52,19 @@ pub fn simulate_slow(ms: u64) {
     SLOW_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Insights as of now (`done` gets it): from the cache when the library hasn't changed in the
+/// Insights as of now (`done` gets them, or why they could not be worked out): from the cache when the library hasn't changed in the
 /// last minute. Otherwise computed again: right here when Insights was shown before (it takes
 /// a few dozen ms), so a page rebuilt after an answer or a change has its full height when its
 /// scroll position comes back, instead of starting short and landing at the top or the end;
 /// off the main thread the first time (it starts at the top anyway, with a spinner).
-fn get(app: &Rc<App>, done: impl FnOnce(Rc<Insights>) + 'static) {
+fn get(app: &Rc<App>, done: impl FnOnce(anyhow::Result<Rc<Insights>>) + 'static) {
     let snap = app.store_gen();
     let (cached, shown_before) = CACHE.with(|c| {
         let c = c.borrow();
         (c.as_ref().filter(|(g, at, _)| *g == snap && at.elapsed() < Duration::from_secs(60)).map(|x| x.2.clone()), c.is_some())
     });
     if let Some(i) = cached {
-        done(i);
+        done(Ok(i));
         return;
     }
     if shown_before {
@@ -74,44 +74,31 @@ fn get(app: &Rc<App>, done: impl FnOnce(Rc<Insights>) + 'static) {
                 tracing::debug!("insights computed in {} ms", t.elapsed().as_millis());
                 let i = Rc::new(i);
                 CACHE.with(|c| *c.borrow_mut() = Some((snap, Instant::now(), i.clone())));
-                done(i);
+                done(Ok(i));
                 return;
             }
+            // Once more below.
             Err(e) => tracing::error!("insights: {e:#}"),
         }
     }
-    let (tx, rx) = crossbeam_channel::bounded(1);
     let lib = app.lib.clone();
-    let spawned = std::thread::Builder::new().name("vinile-insights".into()).spawn(move || {
+    let work = move || {
         // Checks: a slow or busy computer.
         let ms = SLOW_MS.load(std::sync::atomic::Ordering::Relaxed);
         if ms > 0 {
             std::thread::sleep(Duration::from_millis(ms));
         }
         let t = Instant::now();
-        let r = lib.reader().and_then(|c| vinile_library::insights::compute(&c));
+        let i = vinile_library::insights::compute(&lib.reader()?)?;
         tracing::debug!("insights computed in {} ms (on a worker)", t.elapsed().as_millis());
-        let _ = tx.send(r.map_err(|e| format!("{e:#}")));
-    });
-    if spawned.is_err() {
-        return;
-    }
-    let mut done = Some(done);
-    glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
-        Ok(Ok(i)) => {
+        Ok(i)
+    };
+    crate::background::run(work, move |r| {
+        done(r.map(|i| {
             let i = Rc::new(i);
             CACHE.with(|c| *c.borrow_mut() = Some((snap, Instant::now(), i.clone())));
-            if let Some(f) = done.take() {
-                f(i);
-            }
-            glib::ControlFlow::Break
-        }
-        Ok(Err(e)) => {
-            tracing::error!("insights: {e}");
-            glib::ControlFlow::Break
-        }
-        Err(crossbeam_channel::TryRecvError::Empty) => glib::ControlFlow::Continue,
-        Err(_) => glib::ControlFlow::Break,
+            i
+        }))
     });
 }
 
@@ -130,7 +117,8 @@ pub fn build(app: &Rc<App>) -> Page {
     )
 }
 
-/// A tab's contents: a spinner the first time, while the numbers are worked out.
+/// A tab's contents: a spinner the first time, while the numbers are worked out. When that
+/// fails, it says so.
 fn tab(app: &Rc<App>, bar: &Rc<crate::pages::tabbed::TabBar>, which: usize) -> gtk::Widget {
     let b = body();
     let wait = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -139,7 +127,17 @@ fn tab(app: &Rc<App>, bar: &Rc<crate::pages::tabbed::TabBar>, which: usize) -> g
     wait.append(&label("Looking through your library…", "dim-label"));
     b.append(&wait);
     let (a, bw, tabs) = (Rc::downgrade(app), b.downgrade(), Rc::downgrade(bar));
-    get(app, move |i| {
+    get(app, move |r| {
+        let i = match r {
+            Ok(i) => i,
+            Err(e) => {
+                tracing::error!("insights: {e:#}");
+                let Some(b) = bw.upgrade() else { return };
+                b.remove(&wait);
+                b.append(&crate::hero::empty("dialog-warning-symbolic", "Insights could not be worked out", &format!("{e:#}. Open Insights again to try once more.")));
+                return;
+            }
+        };
         // Files waiting for a look show on their tab's name, whichever tab is open.
         if let Some(tabs) = tabs.upgrade() {
             let n = i.replace_suggestions.len();

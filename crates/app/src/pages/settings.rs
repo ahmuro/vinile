@@ -415,9 +415,10 @@ fn library(app: &Rc<App>) -> gtk::Widget {
     let g = group("Scanning", Some("Changes in the folder are picked up live; a scan also runs at every start."));
     let r = adw::ActionRow::new();
     r.set_title("Last scan");
-    let summary = match (app.scanning.get(), app.last_scan.borrow().as_ref()) {
-        (true, _) => "Scanning now…".to_string(),
-        (false, Some(rep)) => format!(
+    let summary = match (app.scanning.get(), app.scan_error.borrow().as_ref(), app.last_scan.borrow().as_ref()) {
+        (true, ..) => "Scanning now…".to_string(),
+        (false, Some(why), _) => format!("Could not be done: {}", glib_escape(why)),
+        (false, None, Some(rep)) => format!(
             "{} new · {} updated · {} missing · {} renamed · {:.1} s",
             rep.added.len(),
             rep.updated.len(),
@@ -425,7 +426,7 @@ fn library(app: &Rc<App>) -> gtk::Widget {
             rep.renamed.len(),
             rep.elapsed_ms as f64 / 1000.0
         ),
-        (false, None) => "—".to_string(),
+        (false, None, None) => "—".to_string(),
     };
     r.set_subtitle(&summary);
     let scan = gtk::Button::with_label("Scan now");
@@ -672,6 +673,14 @@ pub fn set_tab(i: usize) {
 /// Online or Backup tab when it is showing.
 pub fn settings_changed(app: &Rc<App>) {
     if matches!(TAB.with(Cell::get), 4 | 5) && app.route() == Route::Settings {
+        app.refresh();
+    }
+}
+
+/// A scan ended without changing the library (which redraws the page by itself): redraw the
+/// Library tab if showing. It says how the scan went, and offers another.
+pub fn scan_ended(app: &Rc<App>) {
+    if TAB.with(Cell::get) == 2 && app.route() == Route::Settings {
         app.refresh();
     }
 }

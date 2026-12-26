@@ -365,7 +365,8 @@ pub fn progress(_app: &Rc<App>, done: usize, total: usize) {
     }
 }
 
-/// The first scan is done: the library is there, and a backup chosen meanwhile can be matched.
+/// The first scan is done (or could not be): the library is there, and a backup chosen
+/// meanwhile can be matched.
 pub fn scan_finished(app: &Rc<App>) {
     if state().is_none() {
         return;
@@ -457,6 +458,8 @@ fn history(app: &Rc<App>, st: &Rc<State>, f: &Frame) {
         r.add_suffix(&bar);
         g.add(&r);
         *st.scan.borrow_mut() = Some((bar, r));
+    } else if let Some(why) = app.scan_error.borrow().as_ref() {
+        g.add(&row("Your music could not be read", &format!("{why}. Vinile tries again at its next start, or from Settings → Library.")));
     } else {
         let s = app.store();
         let r = row(
@@ -591,10 +594,10 @@ fn history(app: &Rc<App>, st: &Rc<State>, f: &Frame) {
             return;
         };
         let (o, with_settings) = options();
-        let Pick::Ready(path, b, p) = std::mem::replace(&mut *st.pick.borrow_mut(), Pick::None) else { return };
+        let Pick::Ready(path, b, _) = std::mem::replace(&mut *st.pick.borrow_mut(), Pick::None) else { return };
         *st.pick.borrow_mut() = Pick::Restoring(path.clone());
         render(&app);
-        crate::backup::restore(&app, *b, *p, o, with_settings, move |app, r| {
+        crate::backup::restore(&app, *b, o, with_settings, move |app, r| {
             let Some(st) = state() else { return };
             *st.pick.borrow_mut() = match r {
                 Ok((_, msg)) => Pick::Restored(msg.to_string()),
