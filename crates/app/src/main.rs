@@ -38,6 +38,7 @@ mod shortcuts;
 mod sidebar;
 mod store;
 mod table;
+mod version;
 mod welcome;
 mod widgets;
 
@@ -227,6 +228,11 @@ fn parse_args() -> Args {
                 a.welcome = true;
                 a.welcome_backup = Some(it.next().expect("--welcome-backup <zip>").into());
             }
+            // Before anything else happens: no window, no folders touched.
+            "--version" | "-V" => {
+                println!("{}", version::THIS);
+                std::process::exit(0);
+            }
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
@@ -378,6 +384,7 @@ fn main() -> glib::ExitCode {
 /// Open the profile: straight into the app, or through the first-run setup's first step (the
 /// app follows in the same window). The app goes into `keep`.
 fn start(gtk_app: &adw::Application, a: &Rc<Args>, keep: &Rc<RefCell<Option<Rc<App>>>>) -> anyhow::Result<()> {
+    tracing::info!("{}", version::THIS);
     let paths = match &a.data_dir {
         Some(d) => vinile_library::AppPaths::under(d),
         None => {

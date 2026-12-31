@@ -177,7 +177,7 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 
 | Area | Files |
 |---|---|
-| Start-up, command line, developer options | `main.rs` |
+| Start-up, command line, developer options | `main.rs`; `version.rs` (the version and commit, found by `build.rs`) |
 | Hub: window, navigation, the library snapshot, every action (play, like, playlist edits, toasts with Undo) | `app.rs`, `nav.rs`, `store.rs` |
 | Pages | `pages/` (`home`, `search`, `recents`, `collections`, `detail`, `explore`, `insights`, `settings`, `settings_analysis`, `settings_backup`, `tabbed`) |
 | Page building blocks | `list.rs` (every page is one virtualized `GtkListView`), `hero.rs`, `table.rs` (the track table), `cards.rs`, `chart.rs`, `widgets.rs`, `backdrop.rs` |

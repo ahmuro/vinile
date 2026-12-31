@@ -324,7 +324,7 @@ Everything a click does has a key:
 
 Once you scroll down, a bar keeps the tabs at the top.
 
-- **General:** Compact rows (40 px instead of 48); extra columns (Plays, Last played, Date added, Quality); how often Discovery changes (every Monday or every day); Keep playing when the window is closed and Notify when the track changes; the keyboard shortcuts, and shortcuts in any app.
+- **General:** Compact rows (40 px instead of 48); extra columns (Plays, Last played, Date added, Quality); how often Discovery changes (every Monday or every day); Keep playing when the window is closed and Notify when the track changes; the keyboard shortcuts, and shortcuts in any app; **About**: the version and the commit it was built from, with a button to copy them (`vinile --version` prints the same).
 - **Playback:** output device and Pause when the device goes away; bit-perfect status with its reasons; ReplayGain (Off, Track gain, Album gain) and how many tracks have the tags; **Autoplay**.
 - **Library:**
   - The music folder (applies after a restart).

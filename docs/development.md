@@ -52,6 +52,7 @@ Building, testing, and checking changes without touching your real music, histor
   - **Different from the packages:** data lives in `~/.var/app/io.github.ahmuro.Vinile/`, so a Flatpak starts fresh (the Welcome page's restore brings a backup over). Secrets go to oo7's file keyring through the Secret portal. Global shortcuts and notifications go through the portals under the sandbox's app id. The Flatpak and an installed Vinile share the app id, so whichever starts second opens the first.
   - **Checked** (GNOME 51 runtime): the self-test, the GPU helper on the runtime's Mesa, the music folder through `--filesystem=xdg-music`, device volume, playing on in the background, and pausing on unplug.
   - **Not ready for Flathub:** the build downloads the crates (Flathub builds offline, from a `cargo-sources.json` made by flatpak-cargo-generator), it needs a release to build from and screenshots, and the reviewers would want the reasons for `xdg-music` read-write (playlists) and the `Manager` category (device volume, for bit-perfect playback).
+- **Which commit a build is from** shows in Settings → General → About, in `vinile --version`, and on the first line of the log. `crates/app/build.rs` finds it, with no help from the packages: it asks git in a clone (Arch, Flatpak), and reads `crates/app/commit.txt` in an archive of a commit (Fedora, GitHub's tarballs), where git fills it in (`export-subst` in `.gitattributes`). Source with uncommitted changes says so; tests, examples and docs don't count. Without git's data only the version shows.
 - **Changes not on GitHub yet:** the builds only take commits. Commit the changes (in a scratch clone, if they aren't ready: `git diff HEAD | git -C <clone> apply`, then commit there) and point the build at that clone: `VINILE_GIT` for the PKGBUILD (as a `file://` URL) and for `build-rpm.sh`, and `path:` instead of `url:` and `branch:` in the Flatpak manifest.
 
 ## Tests
@@ -102,11 +103,12 @@ Remove those three files once Vinile is installed as a package.
 
 ## Developer options
 
-All options except `--music` are for development. Options that need the library wait for the start-up scan.
+All options except `--music` and `--version` are for development. Options that need the library wait for the start-up scan.
 
 | Option | What it does |
 |---|---|
 | `--music <dir>` | This music folder instead of the settings' one or `XDG_MUSIC_DIR` |
+| `--version`, `-V` | Print the version and the commit it was built from, and quit (nothing is opened or written) |
 | `--data-dir <dir>` | Settings, database and cache under `<dir>` |
 | `--output-target <node>` | Play into this PipeWire node (the silent sink) |
 | `--page <spec>` | Open a page: `home`, `search`, `recents`, `tracks`, `albums`, `artists`, `genres`, `explore`, `mix:<id>`, `album:<id or title>`, `artist:…`, `genre:…`, `playlist:…`, `settings[:playback\|library\|analysis\|online\|backup]`, `insights[:listening\|quality\|tidy\|replaced]` |

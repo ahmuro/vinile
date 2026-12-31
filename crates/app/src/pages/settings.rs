@@ -1,4 +1,4 @@
-//! Settings: General (rows, columns, Discovery, shortcuts), Playback (device, bit-perfect,
+//! Settings: General (rows, columns, Discovery, shortcuts, which version this is), Playback (device, bit-perfect,
 //! ReplayGain, Autoplay), Library (folder, scan, ignore patterns, playlists), Analysis
 //! (`settings_analysis`), Online, and Backup (`settings_backup`).
 
@@ -155,7 +155,29 @@ fn general(app: &Rc<App>) -> gtk::Widget {
     g.add(&r);
     b.append(&g);
     b.append(&global_shortcuts(app, s.global_shortcuts));
+    b.append(&about(app));
     b.upcast()
+}
+
+/// Which version is installed, and a button to copy it (for a bug report).
+fn about(app: &Rc<App>) -> adw::PreferencesGroup {
+    use crate::version::THIS;
+    let g = group("About", None);
+    let r = adw::ActionRow::new();
+    r.set_title(&format!("Vinile {}", THIS.version));
+    r.set_subtitle(&THIS.commit().map_or("Built from source without its commit's details".into(), |c| format!("Commit {c}")));
+    let copy = button("Copy", "");
+    copy.set_tooltip_text(Some("Copy the version"));
+    let a = Rc::downgrade(app);
+    copy.connect_clicked(move |_| {
+        if let Some(app) = a.upgrade() {
+            app.window.clipboard().set_text(&THIS.to_string());
+            app.toast("Version copied");
+        }
+    });
+    r.add_suffix(&copy);
+    g.add(&r);
+    g
 }
 
 /// Shortcuts in any app: the switch, then what the desktop said.
