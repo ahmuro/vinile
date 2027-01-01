@@ -288,6 +288,48 @@ DROP INDEX play_events_track;
 CREATE INDEX play_events_track ON play_events(track_id, started_at, counted);
 "#;
 
+/// V12: what sync with a phone needs. When likes and the like last changed, removals included
+/// (see [`crate::changes`]); an id for each playlist that stays through renames and is never
+/// given to another one, as row ids are; and the phones paired, with how far each has got.
+const V12: &str = r#"
+CREATE TABLE state_changes (
+    what        TEXT NOT NULL,              -- like | mood | lyrics_offset | resume
+    track_id    INTEGER NOT NULL,           -- 0 for resume
+    item        TEXT NOT NULL DEFAULT '',   -- the mood, or the context for resume
+    at          INTEGER NOT NULL,           -- unix ms
+    PRIMARY KEY (what, track_id, item)
+);
+ALTER TABLE playlists ADD COLUMN uid TEXT;
+UPDATE playlists SET uid = lower(hex(randomblob(16)));
+CREATE UNIQUE INDEX playlists_uid ON playlists(uid);
+CREATE TABLE devices (
+    id          TEXT PRIMARY KEY,           -- the phone's public key
+    name        TEXT NOT NULL DEFAULT '',
+    address     TEXT NOT NULL DEFAULT '',   -- where it was last reached
+    selection   TEXT NOT NULL DEFAULT '',   -- what to copy to it (JSON)
+    last_change INTEGER NOT NULL DEFAULT 0, -- the last of its changes this library includes
+    told        TEXT NOT NULL DEFAULT '',   -- the tracks it was last told are here (ids)
+    paired_at   INTEGER NOT NULL DEFAULT 0, -- unix ms; 0: not paired (any more)
+    synced_at   INTEGER
+);
+CREATE TABLE device_playlists (             -- playlists its changes name by another id
+    device      TEXT NOT NULL,
+    uid         TEXT NOT NULL,
+    now         TEXT NOT NULL,              -- the uid of the playlist it became part of
+    through     INTEGER NOT NULL DEFAULT 0, -- its changes up to this one are in it already
+    PRIMARY KEY (device, uid)
+);
+CREATE TABLE device_waiting (               -- its changes to tracks that aren't here (yet)
+    device      TEXT NOT NULL,
+    n           INTEGER NOT NULL,
+    change      TEXT NOT NULL,              -- JSON
+    PRIMARY KEY (device, n)
+);
+"#;
+
+/// The version this Vinile's database has.
+pub const VERSION: i64 = 12;
+
 fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(V1),
@@ -301,6 +343,7 @@ fn migrations() -> Migrations<'static> {
         M::up(V9),
         M::up(V10),
         M::up(V11),
+        M::up(V12),
     ])
 }
 
@@ -339,5 +382,21 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         super::migrations().validate().unwrap();
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        super::migrations().to_latest(&mut c).unwrap();
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), super::VERSION);
+    }
+
+    #[test]
+    fn playlists_from_before_get_an_id_each() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        super::migrations().to_version(&mut c, 11).unwrap();
+        c.execute_batch(
+            "INSERT INTO playlists(path, title, mtime_ns, content_hash) VALUES ('a.m3u8', 'A', 0, ''), ('b.m3u8', 'B', 0, ''), ('c.m3u8', 'C', 0, '')",
+        )
+        .unwrap();
+        super::migrations().to_latest(&mut c).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(DISTINCT uid) FROM playlists WHERE length(uid) = 32", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 3);
     }
 }

@@ -29,7 +29,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::Library;
-use crate::model::norm;
+use crate::changes::{self, What};
+use crate::matching::{Ids, Maps, Matcher, context_tracks, ids_of, ids_text, tracks_out};
+
+pub use crate::matching::TrackOut;
 
 pub const FORMAT: u32 = 1;
 /// Largest entry read from a backup into memory, and all of them together (a damaged or
@@ -73,32 +76,6 @@ pub struct Manifest {
     pub created: i64,
     pub counts: Counts,
     pub included: Included,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct TrackOut {
-    pub id: i64,
-    pub audio_id: Option<String>,
-    pub mbid: Option<String>,
-    pub path: String,
-    pub artist: String,
-    pub title: String,
-    pub album: String,
-    pub duration_ms: i64,
-    pub album_id: Option<i64>,
-    pub artist_id: Option<i64>,
-    pub genre_id: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Ids {
-    /// (id, album key)
-    albums: Vec<(i64, String)>,
-    /// (id, normalised name)
-    artists: Vec<(i64, String)>,
-    genres: Vec<(i64, String)>,
-    /// (id, path relative to the music folder)
-    playlists: Vec<(i64, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,24 +148,6 @@ pub struct ExportOptions {
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
-fn ids_of(s: &str) -> Vec<i64> {
-    s.split(',').filter_map(|t| t.trim().parse().ok()).collect()
-}
-
-fn ids_text(ids: &[i64]) -> String {
-    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
-}
-
-/// Track ids inside a context string ("radio:track:12", "similar:12", "radio:tracks:1,2").
-fn context_tracks(ctx: &str) -> Vec<i64> {
-    let p: Vec<&str> = ctx.split(':').collect();
-    match p.as_slice() {
-        ["radio", "track", id] | ["similar", id] => ids_of(id),
-        ["radio", "tracks", list] => ids_of(list),
-        _ => Vec::new(),
-    }
 }
 
 /// A playlist path from a backup is used only if it is a plain relative path to a playlist.
@@ -299,30 +258,7 @@ impl Library {
         for m in &state.mixes {
             wanted.extend(m.tracks.iter().copied());
         }
-        let mut q = c.prepare(
-            "SELECT t.id, t.audio_id, t.mb_recording_id, t.path, t.artist_display, t.title, COALESCE(a.title, ''),
-                    t.duration_ms, t.album_id, (SELECT artist_id FROM track_artists WHERE track_id = t.id AND position = 0), t.genre_id
-             FROM tracks t LEFT JOIN albums a ON a.id = t.album_id",
-        )?;
-        let mut tracks: Vec<TrackOut> = q
-            .query_map([], |r| {
-                Ok(TrackOut {
-                    id: r.get(0)?,
-                    audio_id: r.get(1)?,
-                    mbid: r.get(2)?,
-                    path: r.get(3)?,
-                    artist: r.get(4)?,
-                    title: r.get(5)?,
-                    album: r.get(6)?,
-                    duration_ms: r.get(7)?,
-                    album_id: r.get(8)?,
-                    artist_id: r.get(9)?,
-                    genre_id: r.get(10)?,
-                })
-            })?
-            .filter(|t| t.as_ref().map_or(true, |t| wanted.contains(&t.id)))
-            .collect::<Result<_, _>>()?;
-        tracks.sort_by_key(|t| t.id);
+        let tracks = tracks_out(&c, Some(&wanted))?;
 
         let pairs_s = |sql: &str| -> anyhow::Result<Vec<(i64, String)>> {
             let mut q = c.prepare(sql)?;
@@ -542,62 +478,7 @@ impl Backup {
     /// Match the backup's tracks with this library's.
     pub fn preview(&self, lib: &Library) -> anyhow::Result<Preview> {
         let c = lib.reader()?;
-        struct Here {
-            id: i64,
-            audio: Option<String>,
-            mbid: Option<String>,
-            path: String,
-            name: (String, String),
-            dur: i64,
-            present: bool,
-        }
-        let mut q = c.prepare("SELECT id, audio_id, mb_recording_id, path, artist_display, title, duration_ms, missing_since IS NULL FROM tracks")?;
-        let here: Vec<Here> = q
-            .query_map([], |r| {
-                Ok(Here {
-                    id: r.get(0)?,
-                    audio: r.get(1)?,
-                    mbid: r.get::<_, Option<String>>(2)?.filter(|s| !s.is_empty()),
-                    path: r.get(3)?,
-                    name: (norm(&r.get::<_, String>(4)?), norm(&r.get::<_, String>(5)?)),
-                    dur: r.get(6)?,
-                    present: r.get(7)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        // Present files first, so a vanished copy is the last resort.
-        let mut order: Vec<&Here> = here.iter().collect();
-        order.sort_by_key(|h| !h.present);
-        let mut by_audio: HashMap<&str, i64> = HashMap::new();
-        let mut by_mbid: HashMap<&str, i64> = HashMap::new();
-        let mut by_path: HashMap<&str, i64> = HashMap::new();
-        let mut by_name: HashMap<(&str, &str), Vec<(i64, i64)>> = HashMap::new();
-        for h in &order {
-            if let Some(a) = h.audio.as_deref() {
-                by_audio.entry(a).or_insert(h.id);
-            }
-            if let Some(m) = h.mbid.as_deref() {
-                by_mbid.entry(m).or_insert(h.id);
-            }
-            by_path.entry(h.path.as_str()).or_insert(h.id);
-            by_name.entry((h.name.0.as_str(), h.name.1.as_str())).or_default().push((h.id, h.dur));
-        }
-        // Files replaced by a new version since the backup: their old audio and path still
-        // lead to the track.
-        let mut replaced_audio: HashMap<String, i64> = HashMap::new();
-        let mut replaced_path: HashMap<String, i64> = HashMap::new();
-        {
-            let mut q = c.prepare(
-                "SELECT old_audio_id, old_path, track_id FROM replacements WHERE undone_at IS NULL AND track_id IN (SELECT id FROM tracks) ORDER BY at",
-            )?;
-            for row in q.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
-                let (a, p, t) = row?;
-                if let Some(a) = a {
-                    replaced_audio.insert(a, t);
-                }
-                replaced_path.insert(p, t);
-            }
-        }
+        let here = Matcher::new(&c)?;
         let mut map = HashMap::new();
         let mut unmatched = Vec::new();
         // Plays that count, as everywhere else they are shown.
@@ -607,18 +488,7 @@ impl Backup {
         });
         let liked: HashSet<i64> = self.state.likes.iter().map(|x| x.0).collect();
         for t in &self.tracks {
-            let found = t
-                .audio_id
-                .as_deref()
-                .and_then(|a| by_audio.get(a).or_else(|| replaced_audio.get(a)))
-                .or_else(|| t.mbid.as_deref().filter(|m| !m.is_empty()).and_then(|m| by_mbid.get(m)))
-                .or_else(|| by_path.get(t.path.as_str()).or_else(|| replaced_path.get(&t.path)))
-                .copied()
-                .or_else(|| {
-                    let (a, ti) = (norm(&t.artist), norm(&t.title));
-                    by_name.get(&(a.as_str(), ti.as_str())).and_then(|v| v.iter().find(|(_, d)| (d - t.duration_ms).abs() <= 2000)).map(|x| x.0)
-                });
-            match found {
+            match here.find(t) {
                 Some(id) => {
                     map.insert(t.id, id);
                 }
@@ -670,76 +540,6 @@ pub struct RestoreReport {
     pub unmatched: usize,
 }
 
-/// Moves ids from the backup's library to this one.
-struct Maps<'a> {
-    tracks: &'a HashMap<i64, i64>,
-    albums: HashMap<i64, i64>,
-    artists: HashMap<i64, i64>,
-    genres: HashMap<i64, i64>,
-    playlists: HashMap<i64, i64>,
-}
-
-impl Maps<'_> {
-    fn track(&self, id: i64) -> Option<i64> {
-        self.tracks.get(&id).copied()
-    }
-
-    fn one(map: &HashMap<i64, i64>, id: &str) -> Option<i64> {
-        id.parse::<i64>().ok().and_then(|i| map.get(&i).copied())
-    }
-
-    /// The same context with this library's ids; `None` when what it points at isn't here.
-    fn context(&self, ctx: &str) -> Option<String> {
-        let p: Vec<&str> = ctx.split(':').collect();
-        let tracks = |list: &str| {
-            let v: Vec<i64> = ids_of(list).into_iter().filter_map(|t| self.track(t)).collect();
-            (!v.is_empty()).then(|| ids_text(&v))
-        };
-        match p.as_slice() {
-            [kind @ ("album" | "artist" | "genre" | "playlist"), id] => {
-                let map = match *kind {
-                    "album" => &self.albums,
-                    "artist" => &self.artists,
-                    "genre" => &self.genres,
-                    _ => &self.playlists,
-                };
-                Self::one(map, id).map(|n| format!("{kind}:{n}"))
-            }
-            ["radio", kind @ ("album" | "artist" | "genre" | "playlist"), id] => {
-                let map = match *kind {
-                    "album" => &self.albums,
-                    "artist" => &self.artists,
-                    "genre" => &self.genres,
-                    _ => &self.playlists,
-                };
-                Self::one(map, id).map(|n| format!("radio:{kind}:{n}"))
-            }
-            ["radio", "track", id] => tracks(id).map(|t| format!("radio:track:{t}")),
-            ["radio", "tracks", list] => tracks(list).map(|t| format!("radio:tracks:{t}")),
-            ["similar", id] => tracks(id).map(|t| format!("similar:{t}")),
-            ["mix", "genre", id] => Self::one(&self.genres, id).map(|n| format!("mix:genre:{n}")),
-            ["genre", ..] | ["mix", ..] | ["radio", ..] | ["library", ..] | ["search", ..] | ["mood", ..] | ["decade", ..] | ["daily", ..]
-            | ["discovery", ..] | ["forgotten", ..] => Some(ctx.to_string()),
-            // Anything else (an older or unknown form) is dropped rather than misread.
-            _ => None,
-        }
-    }
-
-    /// A generated playlist's id ("genre:12" names a genre).
-    fn mix_id(&self, id: &str) -> Option<String> {
-        match id.split_once(':') {
-            Some(("genre", g)) => Self::one(&self.genres, g).map(|n| format!("genre:{n}")),
-            _ => Some(id.to_string()),
-        }
-    }
-}
-
-fn id_map(c: &Connection, sql: &str, theirs: &[(i64, String)]) -> anyhow::Result<HashMap<i64, i64>> {
-    let mut q = c.prepare(sql)?;
-    let here: HashMap<String, i64> = q.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(0)?)))?.collect::<Result<_, _>>()?;
-    Ok(theirs.iter().filter_map(|(id, key)| here.get(key).map(|&n| (*id, n))).collect())
-}
-
 impl Library {
     /// Restore `b` as previewed. Runs in one transaction (all or nothing), then writes back
     /// missing playlists when asked.
@@ -787,14 +587,11 @@ impl Library {
 
         let mut rows = |conn: &mut Connection| -> anyhow::Result<()> {
             let tx = conn.transaction()?;
-            let maps = Maps {
-                tracks: &p.map,
-                albums: id_map(&tx, "SELECT id, key FROM albums", &b.ids.albums)?,
-                artists: id_map(&tx, "SELECT id, norm FROM artists", &b.ids.artists)?,
-                genres: id_map(&tx, "SELECT id, norm FROM genres", &b.ids.genres)?,
-                playlists: id_map(&tx, "SELECT id, path FROM playlists", &b.ids.playlists)?,
-            };
+            let maps = Maps::new(&tx, &p.map, &b.ids, "path")?;
+            // What a restore takes away or brings back changes now, whenever it was first done.
+            let now = now_ms();
             if o.mode == Mode::Replace {
+                changes::note_all(&tx, now)?;
                 tx.execute_batch(
                     "DELETE FROM play_events; DELETE FROM likes; DELETE FROM lyrics_offsets; DELETE FROM mood_exclusions; DELETE FROM duplicate_dismissals;
                      DELETE FROM resume; DELETE FROM mixes; DELETE FROM playlist_covers;
@@ -820,17 +617,29 @@ impl Library {
             }
             for &(t, at) in &b.state.likes {
                 if let Some(t) = maps.track(t) {
-                    report.likes += tx.execute("INSERT OR IGNORE INTO likes(track_id, liked_at) VALUES (?1, ?2)", params![t, at])?;
+                    let added = tx.execute("INSERT OR IGNORE INTO likes(track_id, liked_at) VALUES (?1, ?2)", params![t, at])?;
+                    if added > 0 {
+                        changes::note(&tx, What::Like, t, "", now)?;
+                    }
+                    report.likes += added;
                 }
             }
             for &(t, off) in &b.state.lyrics_offsets {
                 if let Some(t) = maps.track(t) {
-                    report.lyrics_offsets += tx.execute("INSERT OR IGNORE INTO lyrics_offsets(track_id, offset_ms) VALUES (?1, ?2)", params![t, off])?;
+                    let added = tx.execute("INSERT OR IGNORE INTO lyrics_offsets(track_id, offset_ms) VALUES (?1, ?2)", params![t, off])?;
+                    if added > 0 {
+                        changes::note(&tx, What::LyricsOffset, t, "", now)?;
+                    }
+                    report.lyrics_offsets += added;
                 }
             }
             for (t, mood) in &b.state.mood_exclusions {
                 if let Some(t) = maps.track(*t) {
-                    report.mood_exclusions += tx.execute("INSERT OR IGNORE INTO mood_exclusions(track_id, mood) VALUES (?1, ?2)", params![t, mood])?;
+                    let added = tx.execute("INSERT OR IGNORE INTO mood_exclusions(track_id, mood) VALUES (?1, ?2)", params![t, mood])?;
+                    if added > 0 {
+                        changes::note(&tx, What::Mood, t, mood, now)?;
+                    }
+                    report.mood_exclusions += added;
                 }
             }
             for &(a, b2, at) in &b.state.duplicate_dismissals {
@@ -1030,31 +839,6 @@ mod tests {
         assert_eq!(out, [7u8; 100]);
         assert!(copy_entry(&mut z, "a", &mut Vec::new(), 99).is_err());
         assert_eq!(copy_entry(&mut z, "b", &mut Vec::new(), 99).unwrap(), None);
-    }
-
-    #[test]
-    fn contexts_move_to_the_new_ids() {
-        let tracks: HashMap<i64, i64> = [(1, 101), (2, 102)].into();
-        let m = Maps {
-            tracks: &tracks,
-            albums: [(5, 50)].into(),
-            artists: [(7, 70)].into(),
-            genres: [(9, 90)].into(),
-            playlists: [(3, 30)].into(),
-        };
-        assert_eq!(m.context("album:5").as_deref(), Some("album:50"));
-        assert_eq!(m.context("album:6"), None);
-        assert_eq!(m.context("radio:artist:7").as_deref(), Some("radio:artist:70"));
-        assert_eq!(m.context("radio:tracks:1,3,2").as_deref(), Some("radio:tracks:101,102"));
-        assert_eq!(m.context("similar:2").as_deref(), Some("similar:102"));
-        assert_eq!(m.context("mix:genre:9").as_deref(), Some("mix:genre:90"));
-        assert_eq!(m.context("mix:daily:2").as_deref(), Some("mix:daily:2"));
-        assert_eq!(m.context("library:liked").as_deref(), Some("library:liked"));
-        assert_eq!(m.context("radio:mood:happy").as_deref(), Some("radio:mood:happy"));
-        assert_eq!(m.context("playlist:3").as_deref(), Some("playlist:30"));
-        assert_eq!(m.context("recents:4"), None);
-        assert_eq!(m.mix_id("genre:9").as_deref(), Some("genre:90"));
-        assert_eq!(m.mix_id("decade:1990").as_deref(), Some("decade:1990"));
     }
 
     #[test]

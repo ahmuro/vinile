@@ -1,0 +1,28 @@
+[package]
+name = "vinile-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+vinile-library = { path = "../library" }
+vinile-playlists = { path = "../playlists" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ring = "0.17"
+data-encoding = "2"
+
+# The computer's side only: finding the phone, and the code it scans.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+mdns-sd = { version = "0.23", default-features = false }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"

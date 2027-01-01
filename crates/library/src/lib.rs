@@ -6,12 +6,14 @@
 pub mod analysis;
 pub mod artwork;
 pub mod backup;
+pub mod changes;
 pub mod db;
 pub mod edit;
 mod id3;
 pub mod identity;
 pub mod insights;
 pub mod listening;
+pub mod matching;
 pub mod mixes;
 pub mod model;
 pub mod online;
@@ -31,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 pub use sync::Report;
 
@@ -169,6 +171,16 @@ impl Library {
     /// something (a play, a like) would fail from then on.
     pub(crate) fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Change the database in one go, all of it or nothing (sync with a phone: what it did, and
+    /// how far that got, are saved together).
+    pub fn in_transaction<T>(&self, f: impl FnOnce(&Transaction) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        let done = f(&tx)?;
+        tx.commit()?;
+        Ok(done)
     }
 
     /// See the field: hold it while changing a playlist file.

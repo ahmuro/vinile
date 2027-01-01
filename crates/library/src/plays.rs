@@ -24,6 +24,10 @@ impl End {
             End::Stopped => "stopped",
         }
     }
+
+    pub fn parse(s: &str) -> Option<End> {
+        [End::Finished, End::Next, End::Interrupted, End::Stopped].into_iter().find(|e| e.as_str() == s)
+    }
 }
 
 #[derive(Debug, Clone)]

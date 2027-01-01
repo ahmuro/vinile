@@ -10,7 +10,6 @@ use std::path::PathBuf;
 
 use rusqlite::params;
 use vinile_playlists::{Entry, EntryInfo, Playlist, location_for, write_atomic};
-use xxhash_rust::xxh3::xxh3_64;
 
 use crate::Library;
 use crate::insights::COPY_MS;
@@ -56,7 +55,7 @@ pub fn file_name_for(title: &str) -> Option<String> {
 }
 
 /// Find the entry `r` refers to in a freshly read playlist.
-fn locate(pl: &Playlist, r: &EntryRef, taken: &HashSet<usize>) -> Option<usize> {
+pub fn locate(pl: &Playlist, r: &EntryRef, taken: &HashSet<usize>) -> Option<usize> {
     if pl.entries.get(r.position).is_some_and(|e| e.location == r.location) && !taken.contains(&r.position) {
         return Some(r.position);
     }
@@ -68,7 +67,47 @@ fn locate(pl: &Playlist, r: &EntryRef, taken: &HashSet<usize>) -> Option<usize> 
         .map(|(i, _)| i)
 }
 
+/// Take entries out; returns them as they were (position and every line).
+pub fn take_out(pl: &mut Playlist, entries: &[EntryRef]) -> Vec<(usize, Entry)> {
+    let mut idx = find_all(pl, entries);
+    idx.reverse();
+    let mut removed: Vec<(usize, Entry)> = idx.into_iter().map(|i| (i, pl.entries.remove(i))).collect();
+    removed.reverse();
+    removed
+}
+
+/// Move entries (keeping their order) so they sit before the entry that was at `to`.
+pub fn move_to(pl: &mut Playlist, entries: &[EntryRef], to: usize) {
+    let idx = find_all(pl, entries);
+    let before = idx.iter().filter(|&&i| i < to).count();
+    let mut moved: Vec<Entry> = idx.iter().rev().map(|&i| pl.entries.remove(i)).collect();
+    moved.reverse();
+    let at = to.saturating_sub(before).min(pl.entries.len());
+    pl.entries.splice(at..at, moved);
+}
+
+/// Where these entries are, in playlist order.
+fn find_all(pl: &Playlist, entries: &[EntryRef]) -> Vec<usize> {
+    let mut taken = HashSet::new();
+    for r in entries {
+        if let Some(i) = locate(pl, r, &taken) {
+            taken.insert(i);
+        }
+    }
+    let mut idx: Vec<usize> = taken.into_iter().collect();
+    idx.sort_unstable();
+    idx
+}
+
 impl Library {
+    /// The track an entry's location means, for a playlist in `dir`.
+    pub fn track_at(&self, c: &rusqlite::Connection, location: &str, dir: &std::path::Path) -> Option<i64> {
+        let rel = vinile_playlists::resolve_location(location, dir).and_then(|p| self.rel(&p))?;
+        c.prepare_cached("SELECT id FROM tracks WHERE path = ?1 OR path_nfc = ?2 ORDER BY path = ?1 DESC LIMIT 1")
+            .and_then(|mut q| q.query_row(params![rel, crate::sync::nfc(&rel)], |r| r.get(0)))
+            .ok()
+    }
+
     fn playlist_file(&self, id: i64) -> anyhow::Result<(String, PathBuf)> {
         let conn = self.writer();
         let rel: String = conn
@@ -79,7 +118,7 @@ impl Library {
     }
 
     /// New entries (in the playlist's own style) for these tracks.
-    fn entries_for(&self, pl: &Playlist, tracks: &[i64], dir: &std::path::Path) -> anyhow::Result<Vec<Entry>> {
+    pub fn entries_for(&self, pl: &Playlist, tracks: &[i64], dir: &std::path::Path) -> anyhow::Result<Vec<Entry>> {
         let style = pl.style();
         let conn = self.writer();
         let mut q = conn.prepare(
@@ -105,7 +144,7 @@ impl Library {
     }
 
     /// Re-read, change, write back, refresh the mirror.
-    fn edit_file(&self, id: i64, f: impl FnOnce(&mut Playlist, &std::path::Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    pub fn edit_file(&self, id: i64, f: impl FnOnce(&mut Playlist, &std::path::Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let (_, abs) = self.playlist_file(id)?;
         let files = self.playlist_files();
         let bytes = std::fs::read(&abs).map_err(|_| EditError::Gone)?;
@@ -209,18 +248,7 @@ impl Library {
     pub fn remove_from_playlist(&self, id: i64, entries: &[EntryRef]) -> anyhow::Result<Vec<(usize, Entry)>> {
         let mut removed = Vec::new();
         self.edit_file(id, |pl, _| {
-            let mut taken = HashSet::new();
-            for r in entries {
-                if let Some(i) = locate(pl, r, &taken) {
-                    taken.insert(i);
-                }
-            }
-            let mut idx: Vec<usize> = taken.into_iter().collect();
-            idx.sort_unstable_by(|a, b| b.cmp(a));
-            for i in idx {
-                removed.push((i, pl.entries.remove(i)));
-            }
-            removed.reverse();
+            removed = take_out(pl, entries);
             Ok(())
         })?;
         Ok(removed)
@@ -243,22 +271,7 @@ impl Library {
     /// (`to` = number of entries → the end).
     pub fn move_in_playlist(&self, id: i64, entries: &[EntryRef], to: usize) -> anyhow::Result<()> {
         self.edit_file(id, |pl, _| {
-            let mut taken = HashSet::new();
-            for r in entries {
-                if let Some(i) = locate(pl, r, &taken) {
-                    taken.insert(i);
-                }
-            }
-            let mut idx: Vec<usize> = taken.into_iter().collect();
-            idx.sort_unstable();
-            let before = idx.iter().filter(|&&i| i < to).count();
-            let mut moved = Vec::new();
-            for &i in idx.iter().rev() {
-                moved.push(pl.entries.remove(i));
-            }
-            moved.reverse();
-            let at = to.saturating_sub(before).min(pl.entries.len());
-            pl.entries.splice(at..at, moved);
+            move_to(pl, entries, to);
             Ok(())
         })
     }
@@ -272,7 +285,7 @@ impl Library {
         let dir = old_abs.parent().unwrap_or(&self.root).to_path_buf();
         let new_abs = dir.join(&name);
         let new_rel = self.rel(&new_abs).ok_or(EditError::Gone)?;
-        let _files = self.playlist_files();
+        let files = self.playlist_files();
         let bytes = std::fs::read(&old_abs).map_err(|_| EditError::Gone)?;
         let mut pl = Playlist::parse(&bytes);
         pl.set_title(title);
@@ -288,12 +301,12 @@ impl Library {
         } else {
             write_atomic(&new_abs, &out)?;
         }
-        let mtime = crate::sync::stat(&new_abs).map(|s| s.mtime_ns).unwrap_or(0);
-        conn.execute(
-            "UPDATE playlists SET path = ?1, title = ?2, content_hash = ?3, mtime_ns = ?4 WHERE id = ?5",
-            params![new_rel, title, format!("{:016x}", xxh3_64(&out)), mtime, id],
-        )?;
+        conn.execute("UPDATE playlists SET path = ?1, title = ?2, content_hash = '' WHERE id = ?3", params![new_rel, title, id])?;
         conn.execute("UPDATE playlist_covers SET path = ?1 WHERE path = ?2", params![new_rel, old_rel])?;
+        drop(conn);
+        drop(files);
+        // Read like any other: another program may have put something in it that nobody saw yet.
+        self.apply(std::slice::from_ref(&new_abs), false)?;
         Ok(())
     }
 

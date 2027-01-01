@@ -415,6 +415,44 @@ impl Library {
         let _files = self.playlist_files();
         let mut conn = self.writer();
         let tx = conn.transaction()?;
+        // A file renamed by another program is still the same playlist (its cover, where it was
+        // left, what a phone calls it): one that went and one that came, with the same content,
+        // or edited as well, but with the same title inside and songs in common.
+        let gone: Vec<&String> = playlist_paths.iter().filter(|(_, _, st)| st.is_none()).map(|(rel, _, _)| rel).collect();
+        for edited in [false, true] {
+            if gone.is_empty() {
+                break;
+            }
+            for (rel, abs, _) in playlist_paths.iter().filter(|(_, _, st)| st.is_some()) {
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE path = ?1)", [rel], |r| r.get(0))? {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(abs) else { continue };
+                let hash = format!("{:016x}", xxh3_64(&bytes));
+                let pl = Playlist::parse(&bytes);
+                for old in &gone {
+                    let row = tx.query_row("SELECT id, content_hash, title FROM playlists WHERE path = ?1", [old], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                    });
+                    let Some((id, old_hash, title)) = row.optional()? else { continue };
+                    let same = if edited {
+                        let mut q = tx.prepare("SELECT location FROM playlist_entries WHERE playlist_id = ?1")?;
+                        let had: HashSet<String> = q.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                        pl.title() == Some(&title) && pl.entries.iter().any(|e| had.contains(&e.location))
+                    } else {
+                        old_hash == hash
+                    };
+                    if !same {
+                        continue;
+                    }
+                    // Read again below: entries and a title without `#PLAYLIST` follow the path.
+                    tx.execute("UPDATE playlists SET path = ?1, content_hash = '' WHERE id = ?2", params![rel, id])?;
+                    tx.execute("UPDATE OR REPLACE playlist_covers SET path = ?1 WHERE path = ?2", params![rel, old])?;
+                    report.playlists_removed.push((*old).clone());
+                    break;
+                }
+            }
+        }
         for (rel, abs, st) in playlist_paths {
             let Some(st) = st else {
                 if tx.execute("DELETE FROM playlists WHERE path = ?1", [rel])? > 0 {
@@ -489,7 +527,7 @@ impl Library {
                 }
                 None => {
                     tx.execute(
-                        "INSERT INTO playlists(path, title, mtime_ns, content_hash) VALUES (?1, ?2, ?3, ?4)",
+                        "INSERT INTO playlists(path, title, mtime_ns, content_hash, uid) VALUES (?1, ?2, ?3, ?4, lower(hex(randomblob(16))))",
                         params![rel, title, st.mtime_ns, hash],
                     )?;
                     tx.last_insert_rowid()

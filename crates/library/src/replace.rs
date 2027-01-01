@@ -449,6 +449,7 @@ pub(crate) fn take_over_tx(tx: &Transaction, m: i64, p: i64, how: How) -> anyhow
     }
     tx.execute("INSERT OR IGNORE INTO mood_exclusions(track_id, mood) SELECT ?1, mood FROM mood_exclusions WHERE track_id = ?2", [m, p])?;
     tx.execute("DELETE FROM mood_exclusions WHERE track_id = ?1", [p])?;
+    crate::changes::move_track(tx, p, m)?;
     // Playlist entries naming the old file no longer find it (the playlists are rewritten
     // afterwards when repair is on); entries naming the new file now mean this track.
     tx.execute("UPDATE playlist_entries SET track_id = NULL WHERE track_id = ?1", [m])?;
@@ -697,6 +698,9 @@ impl Library {
             let liked_at: Option<i64> = tx.query_row("SELECT liked_at FROM likes WHERE track_id = ?1", [track], |r| r.get(0)).optional()?;
             if liked_at.is_some_and(|l| moved_like || l >= at) {
                 tx.execute("UPDATE OR IGNORE likes SET track_id = ?1 WHERE track_id = ?2", [n, track])?;
+                for t in [n, track] {
+                    crate::changes::note(&tx, crate::changes::What::Like, t, "", now_ms())?;
+                }
             }
             tx.commit()?;
         }

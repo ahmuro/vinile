@@ -5,6 +5,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Library;
+use crate::changes::{self, What};
 use crate::artwork::ArtInfo;
 use crate::palette::Palette;
 
@@ -96,15 +97,21 @@ impl Library {
     }
 
     pub fn set_lyrics_offset(&self, track_id: i64, offset_ms: i64) -> anyhow::Result<()> {
-        let conn = self.writer();
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        if Self::lyrics_offset(&tx, track_id)? == offset_ms {
+            return Ok(());
+        }
         if offset_ms == 0 {
-            conn.execute("DELETE FROM lyrics_offsets WHERE track_id = ?1", [track_id])?;
+            tx.execute("DELETE FROM lyrics_offsets WHERE track_id = ?1", [track_id])?;
         } else {
-            conn.execute(
+            tx.execute(
                 "INSERT OR REPLACE INTO lyrics_offsets(track_id, offset_ms) VALUES (?1, ?2)",
                 params![track_id, offset_ms],
             )?;
         }
+        changes::note(&tx, What::LyricsOffset, track_id, "", now_ms())?;
+        tx.commit()?;
         Ok(())
     }
 

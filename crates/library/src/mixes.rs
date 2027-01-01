@@ -5,6 +5,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Library;
+use crate::changes::{self, What};
 
 /// A generated playlist as made for one period.
 #[derive(Debug, Clone, PartialEq)]
@@ -152,7 +153,13 @@ impl Library {
 
     /// The context was played to its end, or started again from the top.
     pub fn forget_resume_point(&self, context: &str) -> anyhow::Result<()> {
-        self.writer().execute("DELETE FROM resume WHERE context = ?1", [context])?;
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        if tx.execute("DELETE FROM resume WHERE context = ?1", [context])? > 0 {
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            changes::note(&tx, What::Resume, 0, context, at)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

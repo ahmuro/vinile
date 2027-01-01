@@ -1141,3 +1141,203 @@ fn adding_to_a_playlist_finds_what_it_has_already() {
     lib.remove_from_playlist(pl, &added).unwrap();
     assert_eq!(file(), before);
 }
+
+/// A library over made-up sound files, named after what they hold.
+fn made_up(files: &[(&str, u8)]) -> (tempfile::TempDir, PathBuf, std::sync::Arc<Library>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Music");
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, n) in files {
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        wav(&root.join(name), *n);
+    }
+    let (lib, _rx) = Library::open(&root, AppPaths::under(&tmp.path().join("app")), Options::default()).unwrap();
+    lib.reconcile(false).unwrap();
+    (tmp, root, lib)
+}
+
+#[test]
+fn every_change_leaves_its_time_and_so_does_taking_it_back() {
+    use vinile_library::changes::{What, last};
+    use vinile_library::mixes::ResumePoint;
+    let (_tmp, _root, lib) = made_up(&[("a.wav", 1), ("b.wav", 3)]);
+    let c = lib.reader().unwrap();
+    let id = |p: &str| one::<i64>(&c, "SELECT id FROM tracks WHERE path = ?1", [p]);
+    let (a, b) = (id("a.wav"), id("b.wav"));
+    let at = |what, t, item: &str| last(&c, what, t, item).unwrap();
+    let wait = || std::thread::sleep(Duration::from_millis(3));
+
+    assert_eq!(at(What::Like, a, ""), None);
+    lib.set_like(a, false).unwrap();
+    assert_eq!(at(What::Like, a, ""), None, "nothing was taken away");
+    lib.set_like(a, true).unwrap();
+    let liked = at(What::Like, a, "").unwrap();
+    assert_eq!(one::<i64>(&c, "SELECT liked_at FROM likes WHERE track_id = ?1", [a]), liked);
+    wait();
+    lib.set_like(a, true).unwrap();
+    assert_eq!(at(What::Like, a, ""), Some(liked), "liked already: no change");
+    lib.set_like(a, false).unwrap();
+    let gone = at(What::Like, a, "").unwrap();
+    assert!(gone > liked);
+    wait();
+    lib.restore_likes(&[(a, liked)]).unwrap();
+    assert!(at(What::Like, a, "").unwrap() > gone, "Undo is the latest word, though the like keeps its old date");
+    assert_eq!(one::<i64>(&c, "SELECT liked_at FROM likes WHERE track_id = ?1", [a]), liked);
+
+    lib.set_mood_exclusion(a, "happy", true).unwrap();
+    let no = at(What::Mood, a, "happy").unwrap();
+    assert_eq!(at(What::Mood, a, "sad"), None, "each mood has its own");
+    wait();
+    lib.set_mood_exclusion(a, "happy", false).unwrap();
+    assert!(at(What::Mood, a, "happy").unwrap() > no);
+
+    lib.set_lyrics_offset(a, 0).unwrap();
+    assert_eq!(at(What::LyricsOffset, a, ""), None);
+    lib.set_lyrics_offset(a, 250).unwrap();
+    let set = at(What::LyricsOffset, a, "").unwrap();
+    wait();
+    lib.set_lyrics_offset(a, 250).unwrap();
+    assert_eq!(at(What::LyricsOffset, a, ""), Some(set));
+    lib.set_lyrics_offset(a, 0).unwrap();
+    assert!(at(What::LyricsOffset, a, "").unwrap() > set);
+
+    let point = ResumePoint { context: "album:1".into(), track_id: b, position_ms: 5, finished: false, shuffled: false, heard: vec![b], updated_at_ms: 9 };
+    lib.save_resume_point(&point).unwrap();
+    lib.forget_resume_point("album:2").unwrap();
+    assert_eq!(at(What::Resume, 0, "album:2"), None);
+    lib.forget_resume_point("album:1").unwrap();
+    assert!(at(What::Resume, 0, "album:1").is_some());
+    assert_eq!(at(What::Like, b, ""), None, "the other track was left alone");
+}
+
+#[test]
+fn a_replaced_file_brings_its_changes_along() {
+    use vinile_library::changes::{What, last};
+    use vinile_library::replace::How;
+    let (_tmp, root, lib) = made_up(&[("old.wav", 1), ("new.wav", 3)]);
+    let c = lib.reader().unwrap();
+    let id = |p: &str| one::<i64>(&c, "SELECT id FROM tracks WHERE path = ?1", [p]);
+    let (old, new) = (id("old.wav"), id("new.wav"));
+    lib.set_like(old, true).unwrap();
+    std::thread::sleep(Duration::from_millis(3));
+    lib.set_like(new, true).unwrap();
+    lib.set_like(new, false).unwrap();
+    lib.set_mood_exclusion(new, "sad", true).unwrap();
+    let (like, mood) = (last(&c, What::Like, new, "").unwrap(), last(&c, What::Mood, new, "sad").unwrap());
+    assert!(like > last(&c, What::Like, old, "").unwrap());
+    std::fs::remove_file(root.join("old.wav")).unwrap();
+    lib.apply_paths(&[root.join("old.wav")]).unwrap();
+    lib.take_over(old, new, How::Manual).unwrap();
+    assert_eq!(last(&c, What::Like, old, "").unwrap(), like, "the later of the two");
+    assert_eq!(last(&c, What::Mood, old, "sad").unwrap(), mood);
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM state_changes WHERE track_id = ?1", [new]), 0, "its id may go to another track");
+}
+
+#[test]
+fn a_restore_is_the_latest_change() {
+    use vinile_library::backup::{self, ExportOptions, Mode, RestoreOptions};
+    use vinile_library::changes::{What, last};
+    let (tmp, _root, lib) = made_up(&[("a.wav", 1), ("b.wav", 3)]);
+    let c = lib.reader().unwrap();
+    let id = |p: &str| one::<i64>(&c, "SELECT id FROM tracks WHERE path = ?1", [p]);
+    let (a, b) = (id("a.wav"), id("b.wav"));
+    lib.set_like(a, true).unwrap();
+    lib.set_mood_exclusion(a, "happy", true).unwrap();
+    lib.set_lyrics_offset(a, 250).unwrap();
+    let zip = tmp.path().join("backup.zip");
+    lib.export_backup(&zip, &ExportOptions { analysis: false, playlists: false, settings: None }).unwrap();
+    lib.set_like(a, false).unwrap();
+    lib.set_like(b, true).unwrap();
+    let before = [last(&c, What::Like, a, "").unwrap(), last(&c, What::Like, b, "").unwrap()].into_iter().max().unwrap().unwrap();
+    std::thread::sleep(Duration::from_millis(3));
+    let bk = backup::read_backup(&zip).unwrap();
+    let p = bk.preview(&lib).unwrap();
+    lib.restore_backup(&bk, &p, RestoreOptions { mode: Mode::Replace, analysis: false, playlists: false }).unwrap();
+    for (what, t, item) in [(What::Like, a, ""), (What::Like, b, ""), (What::Mood, a, "happy"), (What::LyricsOffset, a, "")] {
+        assert!(last(&c, what, t, item).unwrap() > Some(before), "{what:?} of {t}");
+    }
+    assert_eq!(one::<i64>(&c, "SELECT track_id FROM likes", []), a);
+    // Merging what is there already changes nothing.
+    let then = last(&c, What::Like, a, "").unwrap();
+    std::thread::sleep(Duration::from_millis(3));
+    lib.restore_backup(&bk, &p, RestoreOptions { mode: Mode::Merge, analysis: false, playlists: false }).unwrap();
+    assert_eq!(last(&c, What::Like, a, "").unwrap(), then);
+}
+
+#[test]
+fn a_playlist_keeps_its_own_id() {
+    let (_tmp, root, lib) = made_up(&[("a.wav", 1)]);
+    let c = lib.reader().unwrap();
+    let uid = |path: &str| one::<String>(&c, "SELECT uid FROM playlists WHERE path = ?1", [path]);
+    let first = lib.create_playlist("One", &[]).unwrap();
+    lib.create_playlist("Two", &[]).unwrap();
+    let (one_uid, two_uid) = (uid("One.m3u8"), uid("Two.m3u8"));
+    assert_eq!(one_uid.len(), 32);
+    assert_ne!(one_uid, two_uid);
+    lib.rename_playlist(first, "Renamed").unwrap();
+    assert_eq!(uid("Renamed.m3u8"), one_uid, "through a rename");
+    std::fs::write(root.join("Renamed.m3u8"), "#EXTM3U\n#PLAYLIST:Renamed\na.wav\n").unwrap();
+    lib.apply_paths(&[root.join("Renamed.m3u8")]).unwrap();
+    assert_eq!(uid("Renamed.m3u8"), one_uid, "and an edit by another program");
+    // Its row id goes to the next playlist; its own id doesn't.
+    std::fs::remove_file(root.join("Two.m3u8")).unwrap();
+    lib.apply_paths(&[root.join("Two.m3u8")]).unwrap();
+    lib.create_playlist("Three", &[]).unwrap();
+    assert_ne!(uid("Three.m3u8"), two_uid);
+}
+
+#[test]
+fn a_rename_shows_what_another_program_had_just_added() {
+    let (_tmp, root, lib) = made_up(&[("a.wav", 1), ("b.wav", 3)]);
+    let c = lib.reader().unwrap();
+    let a = one::<i64>(&c, "SELECT id FROM tracks WHERE path = 'a.wav'", []);
+    let id = lib.create_playlist("Road", &[a]).unwrap();
+    // Nobody saw this yet when the rename comes.
+    let file = root.join("Road.m3u8");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}b.wav\n")).unwrap();
+    lib.rename_playlist(id, "Trip").unwrap();
+    let entries = || one::<i64>(&c, "SELECT COUNT(*) FROM playlist_entries WHERE playlist_id = ?1 AND track_id IS NOT NULL", [id]);
+    assert_eq!(entries(), 2);
+    assert_eq!(one::<String>(&c, "SELECT title || ' ' || path FROM playlists WHERE id = ?1", [id]), "Trip Trip.m3u8");
+    lib.reconcile(false).unwrap();
+    assert_eq!(entries(), 2);
+}
+
+#[test]
+fn a_playlist_file_renamed_by_another_program_is_the_same_playlist() {
+    let (_tmp, root, lib) = made_up(&[("a.wav", 1), ("b.wav", 3), ("c.wav", 5)]);
+    let c = lib.reader().unwrap();
+    let track = |p: &str| one::<i64>(&c, "SELECT id FROM tracks WHERE path = ?1", [p]);
+    let road = lib.create_playlist("Road", &[track("a.wav"), track("b.wav")]).unwrap();
+    let uid = one::<String>(&c, "SELECT uid FROM playlists WHERE id = ?1", [road]);
+    let now = || one::<String>(&c, "SELECT group_concat(id || ' ' || uid || ' ' || path, ', ') FROM playlists", []);
+    std::fs::rename(root.join("Road.m3u8"), root.join("Trip.m3u8")).unwrap();
+    lib.reconcile(false).unwrap();
+    assert_eq!(now(), format!("{road} {uid} Trip.m3u8"));
+    // Edited as well, all while Vinile wasn't looking.
+    let text = std::fs::read_to_string(root.join("Trip.m3u8")).unwrap();
+    std::fs::remove_file(root.join("Trip.m3u8")).unwrap();
+    std::fs::write(root.join("Third.m3u8"), format!("{text}c.wav\n")).unwrap();
+    lib.reconcile(false).unwrap();
+    assert_eq!(now(), format!("{road} {uid} Third.m3u8"));
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM playlist_entries", []), 3);
+    // Another one that comes as this one goes is another one.
+    std::fs::remove_file(root.join("Third.m3u8")).unwrap();
+    std::fs::write(root.join("Other.m3u8"), "#EXTM3U\n#PLAYLIST:Other\na.wav\n").unwrap();
+    lib.reconcile(false).unwrap();
+    assert_ne!(one::<String>(&c, "SELECT uid FROM playlists", []), uid);
+}
+
+#[test]
+fn two_files_with_the_same_sound_each_match_their_own() {
+    use vinile_library::matching::{Matcher, tracks_out};
+    let (_tmp, _root, lib) = made_up(&[("a.wav", 1), ("copy/a.wav", 1), ("b.wav", 3)]);
+    let c = lib.reader().unwrap();
+    let out = tracks_out(&c, None).unwrap();
+    assert_eq!(out.len(), 3);
+    let found = Matcher::new(&c).unwrap().map(&out);
+    for t in &out {
+        assert_eq!(found.get(&t.id), Some(&t.id), "{}", t.path);
+    }
+}

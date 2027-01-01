@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Library;
+use crate::changes::{self, What};
 
 /// Per-track listening numbers for table columns and sorting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,15 +30,18 @@ fn now_ms() -> i64 {
 
 impl Library {
     pub fn set_like(&self, track_id: i64, liked: bool) -> anyhow::Result<()> {
-        let conn = self.writer();
-        if liked {
-            conn.execute(
-                "INSERT OR IGNORE INTO likes(track_id, liked_at) VALUES (?1, ?2)",
-                params![track_id, now_ms()],
-            )?;
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        let at = now_ms();
+        let changed = if liked {
+            tx.execute("INSERT OR IGNORE INTO likes(track_id, liked_at) VALUES (?1, ?2)", params![track_id, at])?
         } else {
-            conn.execute("DELETE FROM likes WHERE track_id = ?1", [track_id])?;
+            tx.execute("DELETE FROM likes WHERE track_id = ?1", [track_id])?
+        };
+        if changed > 0 {
+            changes::note(&tx, What::Like, track_id, "", at)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -55,10 +59,13 @@ impl Library {
 
     /// Undo an unlike: the likes come back with the time they were first given.
     pub fn restore_likes(&self, likes: &[(i64, i64)]) -> anyhow::Result<()> {
-        let conn = self.writer();
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
         for (id, at) in likes {
-            conn.execute("INSERT OR REPLACE INTO likes(track_id, liked_at) VALUES (?1, ?2)", params![id, at])?;
+            tx.execute("INSERT OR REPLACE INTO likes(track_id, liked_at) VALUES (?1, ?2)", params![id, at])?;
+            changes::note(&tx, What::Like, *id, "", now_ms())?;
         }
+        tx.commit()?;
         Ok(())
     }
 

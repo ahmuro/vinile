@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, params};
 
 use crate::Library;
+use crate::changes::{self, What};
 
 /// The numbers analysis produced for one track.
 #[derive(Debug, Clone, PartialEq)]
@@ -213,12 +214,17 @@ impl Library {
 
     /// "Not this mood": the track is left out of that mood's radio and playlists.
     pub fn set_mood_exclusion(&self, track_id: i64, mood: &str, excluded: bool) -> anyhow::Result<()> {
-        let conn = self.writer();
-        if excluded {
-            conn.execute("INSERT OR IGNORE INTO mood_exclusions(track_id, mood) VALUES (?1, ?2)", params![track_id, mood])?;
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        let changed = if excluded {
+            tx.execute("INSERT OR IGNORE INTO mood_exclusions(track_id, mood) VALUES (?1, ?2)", params![track_id, mood])?
         } else {
-            conn.execute("DELETE FROM mood_exclusions WHERE track_id = ?1 AND mood = ?2", params![track_id, mood])?;
+            tx.execute("DELETE FROM mood_exclusions WHERE track_id = ?1 AND mood = ?2", params![track_id, mood])?
+        };
+        if changed > 0 {
+            changes::note(&tx, What::Mood, track_id, mood, now_ms())?;
         }
+        tx.commit()?;
         Ok(())
     }
 }

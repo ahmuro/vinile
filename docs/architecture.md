@@ -26,13 +26,14 @@ How the code is organised and how the parts work together. For the reasons behin
 | Crate | What it does | Main modules |
 |---|---|---|
 | `vinile-playlists` | Extended-M3U parsing and writing. The files are the source of truth, so a parse followed by a write reproduces a file byte for byte; writes are atomic (temp file, fsync, rename). | `lib.rs` |
-| `vinile-library` | The music library: SQLite schema and migrations, the scan and live watcher, tags, artwork cache, track identity, play history, likes, online data storage, replaced files, stored mixes, Insights, backup and restore. Writes nothing in the music folder except playlists. | `db`, `sync`, `watch`, `tags`, `identity`, `model`, `artwork`, `plays`, `user`, `edit`, `online`, `analysis`, `mixes`, `replace`, `insights`, `listening`, `backup` |
+| `vinile-library` | The music library: SQLite schema and migrations, the scan and live watcher, tags, artwork cache, track identity, play history, likes, online data storage, replaced files, stored mixes, Insights, backup and restore. Writes nothing in the music folder except playlists. | `db`, `sync`, `watch`, `tags`, `identity`, `model`, `artwork`, `plays`, `user`, `edit`, `online`, `analysis`, `mixes`, `changes`, `replace`, `matching`, `insights`, `listening`, `backup` |
 | `vinile-playback` | The player: Symphonia decoding at native resolution, gapless trimming, a lock-free PCM transport, the PipeWire output with device-volume control and bit-perfect monitoring, and the queue model. | `decode`, `mp4_gapless`, `pcm`, `output`, `engine`, `queue` |
 | `vinile-analysis` | One decode per track, resampled exactly as Essentia does, into the mel front end, Discogs-EffNet (400 styles, a 1280-d embedding), eight mood heads and bliss features. Then a second pass: MAEST embeddings for similarity. Runs on tract (CPU); the client for the graphics-card helper lives here too. | `pipeline`, `resample`, `mel`, `effnet`, `maest`, `models`, `gpu` |
 | `vinile-gpu-protocol` | The frames exchanged over the helper's stdin/stdout. | `lib.rs` |
 | `vinile-gpu` | A separate binary that runs EffNet and MAEST on the graphics card with burn (Vulkan). The networks are code; the weights are read from the downloaded models at start. | `main`, `effnet`, `maest`, `weights` |
 | `vinile-radio` | Pure logic over analysis results: the similarity index (mutual proximity against hubs), radio sessions, mix drawing under diversity rules, and flow ordering. | `index`, `radio`, `mix`, `rng` |
 | `vinile-online` | Network code only (blocking `ureq` on worker threads): LRCLIB, artist pictures (MusicBrainz, Deezer, Wikidata/Commons, fanart.tv), and the Last.fm, Libre.fm and ListenBrainz APIs. | `http`, `lrclib`, `images`, `lastfm`, `listenbrainz`, `scrobble` |
+| `vinile-sync` | Keeps a phone in step with the computer: both sides, what they say to each other, pairing, the encrypted connection, and finding the phone. No GTK and no Android; the app doesn't use it yet. See [Sync with a phone](#sync-with-a-phone). | `computer`, `phone`, `wire`, `change`, `apply`, `files`; `key`, `secure`, `pair`, `listen`, `find` |
 | `vinile` (app) | The GTK application. | see [The app](#the-app) |
 
 ## Threads and messages
@@ -74,6 +75,7 @@ SQLite runs in WAL mode with one writer connection and any number of readers, so
 
 **Playlists** (`edit`, with `vinile-playlists`):
 - Every edit re-reads the `.m3u8`, applies the change to that fresh copy and writes it atomically, keeping every other line as it was.
+- A playlist file renamed by another program is still the same playlist (its cover, its `uid`), also when it was edited as well, as long as the title inside and some of its songs are the same.
 - Renames of audio files rewrite the entries that named them, when the setting is on. A playlist that can't be written is left as it is.
 - `Library::playlist_files` is held from reading a playlist to writing it back, by edits and repairs alike (they run on different threads). It is taken before the writer connection, never after it.
 
@@ -94,6 +96,7 @@ SQLite runs in WAL mode with one writer connection and any number of readers, so
 | V9 | `replacements` (the log), `replacement_rejects` ("Not the same") |
 | V10 | `duplicate_dismissals` |
 | V11 | the play index also covers `started_at` and `counted`, so play counts come from the index alone |
+| V12 | `state_changes` (when each like, "not this mood", lyrics timing and Continue playing point last changed, removals included), a `uid` for each playlist that stays through renames, and the paired phones: `devices` (by their public key: what to copy, the last of its changes that is in, which songs it was told of), `device_playlists` (what a phone calls a playlist) and `device_waiting` (changes to songs that aren't here yet) |
 
 Play counts, skips and "last played" are always derived from `play_events`. A play is `counted` under the Last.fm rule (a track of at least 30 s, heard for half its length or 4 minutes). It is `skipped` when Next was pressed before 30 s or 20 % of the track, whichever comes first.
 
@@ -170,6 +173,37 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
   - MusicBrainz is held to one request per second.
 - **Scrobbling:** a queue per service in the database, sent in batches of up to 50 with back-off. Refusals of the key keep the queue.
 - **Secrets** (`secrets.rs`) go to the keyring through `oo7` (Secret Service, or the portal in a sandbox). Without a keyring they go to a 0600 file.
+
+## Sync with a phone
+
+`crates/sync`, in progress: all of it is there and tested between a simulated computer and phone. The settings page and the phone's app are not.
+
+**The computer does all the merging.** The phone writes down what is done on it (`change`), sends that list, and gets back a whole library that already includes it. One sync, in order:
+1. They compare versions and clocks. The phone sends the changes the computer hasn't had, which are numbered.
+2. The computer makes them in its library (`apply`) and answers with the number it got to, saved in the same transaction.
+3. It sends a snapshot (`VACUUM INTO`), without the scrobble queue and what it knows of its phones. When nothing changed since the last one, it only says so.
+4. The phone puts the snapshot in a folder of its own, makes the changes in it that it doesn't include yet, and only then notes in `phone.db` that this is the library in use.
+5. It asks for the songs and pictures it lacks, over up to three connections; each is written under a temporary name and renamed when whole. What isn't wanted any more goes last.
+
+**Cut off anywhere,** both sides stay usable and the next sync goes on from there. A change is made once; a library or a song is there whole or not at all.
+
+**How changes add up:**
+- Plays are added, each once (track and start time). They are never scrobbled from the computer.
+- Of likes, "not this mood", lyrics timing and Continue playing, the latest wins (`state_changes`), by the computer's clock: the phone's offset is measured at each sync.
+- Playlist edits are made in the `.m3u8` as it is at that moment, through `edit`. An edit names songs and their neighbours rather than positions, and says how many copies of a song there should be afterwards, so making it twice changes nothing. A playlist deleted on one side and edited on the other stays.
+- Tracks are found again as in a backup (`matching`). A playlist goes by its `uid`; a computer that doesn't know it (a restored library) goes by its file, then by its title.
+
+**Files:** the computer decides. A song that something on the phone deleted is only shown as missing there. When more than 20 songs are gone at once, or the music folder is missing or empty, the phone's library and songs stay as they are until the user says so: a folder that isn't mounted looks the same as one that was emptied.
+
+**Who talks to whom:**
+- Each device has a pair of Ed25519 keys it made itself (`key`). The public one is its id. The phone keeps its secret one in `phone.db`.
+- The computer connects, the phone listens (`listen`): computers often have a firewall. All of it is TLS 1.3 (`secure`, with rustls), and each side takes exactly one key: the other's. They show the bare keys (RFC 7250) rather than certificates, so there is no authority to trust and nothing that expires. Resuming earlier connections is off: both prove their key each time.
+- **Pairing** (`pair`): the computer shows a QR code, good for 5 minutes and for one phone. In it are the computer's public key and a key pair made for this once, which the phone uses until it has told its own over that connection. So both know who they talk to from the first byte, and a code that was used is worthless. The computer notes the phone first, so a phone that says it is paired is.
+- **Unpairing:** the computer tells the phone if it can. The library and the songs stay on the phone. Paired again, they go on where they were.
+- **Finding the phone** (`find`): it announces `_vinile._tcp` (mDNS) with its id and a number that changes each time it wants to sync. Anyone can claim anything there, so it only says where to knock. The last address is remembered, and one can be typed in.
+- Silence of a minute ends a connection. Who waits for another connection says so now and then.
+
+**Known limit:** if the computer crashes in the instant between writing a playlist the phone made and noting that it did, and that playlist is edited or renamed there before the next sync, the phone's version comes in again: a song taken out returns, or there is a second copy. Nothing is lost.
 
 ## The app
 

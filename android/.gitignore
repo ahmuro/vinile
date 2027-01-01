@@ -1,0 +1,17 @@
+# Gradle and the Android build
+.gradle/
+.kotlin/
+build/
+local.properties
+/app/src/main/jniLibs/
+/app/src/main/generated/
+# Rust
+/rust/target/
+# Signing keys never belong here
+*.jks
+*.keystore
+*.p12
+keystore.properties
+# Packages
+*.apk
+*.aab

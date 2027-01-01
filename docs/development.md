@@ -64,6 +64,12 @@ Building, testing, and checking changes without touching your real music, histor
   - Tests copy what they change into temporary folders.
   - One test hashes every sample file before and after a full scan.
 - **Replacement tests** make FLAC versions of sample MP3s with `ffmpeg`, and are skipped when it isn't installed.
+- **Sync tests** (`crates/sync/tests/`): a computer and a phone in temporary folders, joined by a connection that can break.
+  - `rules.rs` has each rule by itself. `breaks.rs` cuts a sync at every message and crashes either side at every step, for each kind of change.
+  - `random.rs` plays out random lives: edits on both sides and by other programs, cuts, crashes, clocks apart, restored backups. It runs 120 of them; `VINILE_SYNC_RUNS=5000` runs more (45 s on 16 cores), `VINILE_SYNC_FROM` others, and `VINILE_SYNC_SEED` one that failed.
+  - `network.rs` pairs and syncs over real connections on this computer, with someone in between who cuts, stalls, slows down and changes what passes, and with strangers at the door. One test needs mDNS on the loopback interface, so it only runs when asked: `cargo test -p vinile-sync --test network -- --ignored`.
+  - After every sync they check that no file in the computer's music folder changed except playlists.
+  - The long ones start one process per core: as threads of one process they spend most of their time waiting for each other.
 - **Real playlists:** `cargo test -p vinile-playlists -- --ignored` round-trips the `.m3u8` files of your music folder (read-only: `VINILE_MUSIC_DIR`, or the desktop's Music folder from `xdg-user-dir`) and checks that they come out byte for byte.
 
 ## Testing safely

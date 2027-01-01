@@ -1,0 +1,41 @@
+# The Rust side of Vinile for Android. Its own workspace: the desktop's (`crates/*`) takes in
+# and tests everything it finds, and its packages have no use for this.
+[workspace]
+
+[package]
+name = "vinile-mobile"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "vinile_mobile"
+
+[features]
+# Only for the program that writes the Kotlin side of the binding.
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[dependencies]
+anyhow = "1"
+thiserror = "2"
+uniffi = "0.33"
+vinile-library = { path = "../../crates/library" }
+vinile-playlists = { path = "../../crates/playlists" }
+vinile-radio = { path = "../../crates/radio" }
+vinile-online = { path = "../../crates/online" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+deunicode = "1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+libc = "0.2"
+ring = "0.17"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
