@@ -593,6 +593,18 @@ list.sn-inner-list { background: transparent; box-shadow: none; margin: 0; borde
 list.sn-dup-group { margin: 6px 0 0 0; }
 .sn-dup-dismiss { margin: 2px 0 6px 0; font-size: 12px; min-height: 26px; padding: 0 10px; }
 .sn-iartists { margin-top: 10px; }
+.sn-settings .sn-ranges { margin-bottom: 14px; }
+.sn-listen-tiles { margin-bottom: 18px; }
+.sn-listen-tops { margin-bottom: 18px; }
+.sn-listen-tops image.round { border-radius: 9999px; }
+button.sn-icon.sn-tops-play { min-width: 24px; min-height: 24px; -gtk-icon-size: 14px; }
+button.sn-icon.sn-tops-play > image { margin: 0 5px; }
+
+/* ---------- cards to share ---------- */
+.sn-recap { padding: 4px 18px 18px 18px; }
+.sn-recap-colour { color: var(--sn-text-2); }
+button.sn-recap-btn { padding: 0 16px; }
+button.sn-recap-btn:disabled { opacity: 0.45; }
 
 /* ---------- restore dialog ---------- */
 .sn-restore { margin-top: 6px; }

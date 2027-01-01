@@ -1,5 +1,5 @@
 //! Insights (its own page, in tabs): the collection at a glance and its shape, listening
-//! habits, audio quality (with albums of mixed quality), things to tidy up, and replaced files.
+//! (`listening.rs`), audio quality (with albums of mixed quality), things to tidy up, and replaced files.
 //! Every offender opens its album with the track selected.
 
 use std::cell::{Cell, RefCell};
@@ -182,7 +182,7 @@ pub fn open_section(key: &str) {
 
 fn fill(app: &Rc<App>, b: &gtk::Box, i: &Insights, which: usize) {
     match which {
-        LISTENING => b.append(&listening(app, i)),
+        LISTENING => b.append(&super::listening::tab(app, &i.listening)),
         QUALITY => {
             b.append(&quality(app, i));
             b.append(&mixed(app, i));
@@ -222,7 +222,7 @@ fn percent(part: i64, whole: i64) -> String {
 // ------------------------------------------------------------------------------- navigation
 
 /// Open a track's album with the track selected (Tracks when it has no album).
-fn open_track(app: &Rc<App>, track_id: i64) {
+pub(super) fn open_track(app: &Rc<App>, track_id: i64) {
     let (t, album) = {
         let s = app.store();
         let Some(&t) = s.track_ix.get(&track_id) else { return };
@@ -232,7 +232,7 @@ fn open_track(app: &Rc<App>, track_id: i64) {
     app.reveal_and_select(t);
 }
 
-fn activatable(row: &adw::ActionRow, f: impl Fn() + 'static) {
+pub(super) fn activatable(row: &adw::ActionRow, f: impl Fn() + 'static) {
     row.set_activatable(true);
     row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     row.connect_activated(move |_| f());
@@ -318,7 +318,7 @@ fn paged(key: String, list: gtk::ListBox, n: usize, make: Rc<dyn Fn(usize) -> gt
     more(key, list, 0, n, make);
 }
 
-fn boxed_list() -> gtk::ListBox {
+pub(super) fn boxed_list() -> gtk::ListBox {
     let l = gtk::ListBox::new();
     l.add_css_class("boxed-list");
     l.set_selection_mode(gtk::SelectionMode::None);
@@ -327,7 +327,7 @@ fn boxed_list() -> gtk::ListBox {
 
 // ------------------------------------------------------------------------------- overview
 
-fn tile(value: &str, what: &str) -> gtk::Widget {
+pub(super) fn tile(value: &str, what: &str) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
     b.add_css_class("sn-itile");
     let v = label(value, "sn-itile-num");
@@ -357,7 +357,7 @@ fn overview(i: &Insights) -> gtk::Widget {
         (fmt_count(b.playlists as usize), "Playlists"),
         (dhms(b.duration_ms), "Total time"),
         (size(b.size), "On disk"),
-        (fmt_count(i.listening.plays as usize), "Plays"),
+        (fmt_count(i.listening.plays() as usize), "Plays"),
     ] {
         let t = tile(&v, w);
         flow.insert(&t, -1);
@@ -971,7 +971,7 @@ fn replaced(app: &Rc<App>, i: &Insights) -> gtk::Widget {
 
 // ------------------------------------------------------------------------------- shape
 
-fn chart_block(title: &str, note: &str, chart: &impl IsA<gtk::Widget>) -> gtk::Widget {
+pub(super) fn chart_block(title: &str, note: &str, chart: &impl IsA<gtk::Widget>) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
     b.add_css_class("sn-icard");
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1092,72 +1092,8 @@ fn shape(app: &Rc<App>, i: &Insights) -> gtk::Widget {
     g.upcast()
 }
 
-fn label_left(text: &str, class: &str) -> gtk::Label {
+pub(super) fn label_left(text: &str, class: &str) -> gtk::Label {
     let l = label(text, class);
     l.set_halign(gtk::Align::Start);
     l
-}
-
-// ------------------------------------------------------------------------------- listening
-
-fn listening(app: &Rc<App>, i: &Insights) -> gtk::Widget {
-    let l = &i.listening;
-    let skip = match l.skip_rate() {
-        Some(r) => format!(
-            "Skip rate {:.1}% ({} of {} played in Vinile)",
-            r * 100.0,
-            fmt_count(l.skips as usize),
-            fmt_count(l.events as usize)
-        ),
-        None => "No skips counted yet".into(),
-    };
-    let g = group("Listening", Some(&format!("{} counted · {skip}. Imported history counts as plays, not for skips.", plural(l.plays as usize, "play", "plays"))));
-    if l.plays > 0 {
-        let hours = l.by_hour.iter().map(|&n| n as f64).collect();
-        let labels = [0, 6, 12, 18, 23].iter().map(|&h| (h, format!("{h:02}"))).collect();
-        let tips = l.by_hour.iter().enumerate().map(|(h, &n)| format!("{h:02}:00–{:02}:00 · {}", (h + 1) % 24, plural(n as usize, "play", "plays"))).collect();
-        let peak = l.by_hour.iter().enumerate().max_by_key(|(_, n)| **n).map(|(h, _)| format!("Most around {h:02}:00")).unwrap_or_default();
-        g.add(&chart_block("By hour", &peak, &Columns::new(hours, labels, tips, 80)));
-        let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        let days = l.by_weekday.iter().map(|&n| n as f64).collect();
-        let labels = names.iter().enumerate().map(|(x, d)| (x, d.to_string())).collect();
-        let tips = l.by_weekday.iter().enumerate().map(|(x, &n)| format!("{} · {}", names[x], plural(n as usize, "play", "plays"))).collect();
-        g.add(&chart_block("By weekday", "", &Columns::new(days, labels, tips, 64)));
-    }
-    let grid = gtk::Grid::new();
-    grid.set_column_spacing(24);
-    grid.set_column_homogeneous(true);
-    for (x, (title, top)) in [("Top artists, last 30 days", &l.top_30d), ("Top artists, all time", &l.top_all)].into_iter().enumerate() {
-        let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        b.append(&label_left(title, "sn-isub"));
-        let list = boxed_list();
-        let st = app.store();
-        if top.is_empty() {
-            list.append(&ok_row_plain("Nothing played yet"));
-        }
-        for (n, &(a, plays)) in top.iter().enumerate() {
-            let Some(&ai) = st.artist_ix.get(&a) else { continue };
-            let r = adw::ActionRow::new();
-            r.set_title(&glib::markup_escape_text(&st.artists[ai].name));
-            r.add_prefix(&label(&format!("{}", n + 1), "sn-irank"));
-            r.add_suffix(&label(&plural(plays as usize, "play", "plays"), "sn-inote"));
-            let w = Rc::downgrade(app);
-            activatable(&r, move || {
-                if let Some(app) = w.upgrade() {
-                    app.go(Route::Artist(a));
-                }
-            });
-            list.append(&r);
-        }
-        b.append(&list);
-        grid.attach(&b, x as i32, 0, 1, 1);
-    }
-    g.add(&grid);
-    g.upcast()
-}
-
-fn ok_row_plain(text: &str) -> adw::ActionRow {
-    let r = adw::ActionRow::new();
-    r.set_title(text);
-    r
 }

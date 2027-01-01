@@ -470,6 +470,7 @@ pub fn context_title(store: &Store, id: Option<&str>) -> String {
             .unwrap_or_else(|| "Similar tracks".into()),
         ("search", _) => "Search".into(),
         ("home", "most-played") => "Most played".into(),
+        ("insights", _) => "Your top songs".into(),
         ("recents", _) => "Recents".into(),
         _ => "Library".into(),
     })

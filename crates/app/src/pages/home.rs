@@ -1,11 +1,11 @@
-//! Home: what to continue, mixes made for you, what you played recently, moods, your
-//! playlists, most played, liked, genre and decade mixes, and recently added. Explore has
-//! every mix.
+//! Home: your year (in December and January), what to continue, mixes made for you, what you
+//! played recently, moods, your playlists, most played, liked, genre and decade mixes, and
+//! recently added. Explore has every mix.
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use vinile_library::Library;
+use vinile_library::{Library, listening};
 
 use crate::app::{App, Page};
 use crate::cards::CardKind;
@@ -23,6 +23,23 @@ fn greeting() -> &'static str {
         12..=17 => "Good afternoon",
         _ => "Good evening",
     }
+}
+
+/// "Your 2026" in December and January, once the year has some plays: leads to its numbers and
+/// cards in Insights.
+fn year_in_music(app: &Rc<App>) -> Option<gtk::Widget> {
+    let now = super::listening::now_ms();
+    let year = listening::recap_year(now)?;
+    let range = listening::Range::Year(year);
+    let some = app.lib.reader().and_then(|c| listening::has_plays(&c, now, range, 20)).unwrap_or(false);
+    let a = Rc::downgrade(app);
+    some.then(|| {
+        super::explore::hint(&format!("Your {year}: the artists and songs you played most, with cards to share."), Some((&format!("See your {year}"), Box::new(move || {
+            if let Some(app) = a.upgrade() {
+                super::listening::open(&app, range);
+            }
+        }))))
+    })
 }
 
 pub fn build(app: &Rc<App>) -> Page {
@@ -67,6 +84,9 @@ pub fn build(app: &Rc<App>) -> Page {
         }
     };
 
+    if let Some(w) = year_in_music(app) {
+        pl.widget(w);
+    }
     let n = app.refresh_continue();
     if n > 0 {
         pl.widget(section_title("Continue playing"));

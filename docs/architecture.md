@@ -26,7 +26,7 @@ How the code is organised and how the parts work together. For the reasons behin
 | Crate | What it does | Main modules |
 |---|---|---|
 | `vinile-playlists` | Extended-M3U parsing and writing. The files are the source of truth, so a parse followed by a write reproduces a file byte for byte; writes are atomic (temp file, fsync, rename). | `lib.rs` |
-| `vinile-library` | The music library: SQLite schema and migrations, the scan and live watcher, tags, artwork cache, track identity, play history, likes, online data storage, replaced files, stored mixes, Insights, backup and restore. Writes nothing in the music folder except playlists. | `db`, `sync`, `watch`, `tags`, `identity`, `model`, `artwork`, `plays`, `user`, `edit`, `online`, `analysis`, `mixes`, `replace`, `insights`, `backup` |
+| `vinile-library` | The music library: SQLite schema and migrations, the scan and live watcher, tags, artwork cache, track identity, play history, likes, online data storage, replaced files, stored mixes, Insights, backup and restore. Writes nothing in the music folder except playlists. | `db`, `sync`, `watch`, `tags`, `identity`, `model`, `artwork`, `plays`, `user`, `edit`, `online`, `analysis`, `mixes`, `replace`, `insights`, `listening`, `backup` |
 | `vinile-playback` | The player: Symphonia decoding at native resolution, gapless trimming, a lock-free PCM transport, the PipeWire output with device-volume control and bit-perfect monitoring, and the queue model. | `decode`, `mp4_gapless`, `pcm`, `output`, `engine`, `queue` |
 | `vinile-analysis` | One decode per track, resampled exactly as Essentia does, into the mel front end, Discogs-EffNet (400 styles, a 1280-d embedding), eight mood heads and bliss features. Then a second pass: MAEST embeddings for similarity. Runs on tract (CPU); the client for the graphics-card helper lives here too. | `pipeline`, `resample`, `mel`, `effnet`, `maest`, `models`, `gpu` |
 | `vinile-gpu-protocol` | The frames exchanged over the helper's stdin/stdout. | `lib.rs` |
@@ -43,7 +43,7 @@ There is no async runtime. The GTK main loop runs the UI; everything else is a p
 - **Player:** one control thread owns the queue, the decoders and the transport. It emits `PlayerEvent`s (track changed, position, state, errors, finished playbacks). A separate PipeWire thread owns the stream and its real-time callback, which never locks or allocates.
 - **Online:** three workers (lyrics, artist pictures, scrobbling) that share one reply channel.
 - **Analysis:** worker threads in the idle CPU class (`SCHED_IDLE`) with idle disk priority, plus the optional `vinile-gpu` process.
-- **Short-lived threads** do one-off work and hand the result back to the main loop: starting the graphics-card helper, downloading MAEST, and, through `background::run`, computing Insights, writing and reading backups, applying a replacement, reading a track's tags for the info panel, taking a picture you chose. Mixes are quick enough for the main loop (49 in about 60 ms).
+- **Short-lived threads** do one-off work and hand the result back to the main loop: starting the graphics-card helper, downloading MAEST, and, through `background::run`, computing Insights, painting and saving cards, writing and reading backups, applying a replacement, reading a track's tags for the info panel, taking a picture you chose. Mixes are quick enough for the main loop (49 in about 60 ms).
 
 SQLite runs in WAL mode with one writer connection and any number of readers, so the UI's reads never wait for a scan.
 
@@ -179,8 +179,9 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 |---|---|
 | Start-up, command line, developer options | `main.rs`; `version.rs` (the version and commit, found by `build.rs`) |
 | Hub: window, navigation, the library snapshot, every action (play, like, playlist edits, toasts with Undo) | `app.rs`, `nav.rs`, `store.rs` |
-| Pages | `pages/` (`home`, `search`, `recents`, `collections`, `detail`, `explore`, `insights`, `settings`, `settings_analysis`, `settings_backup`, `tabbed`) |
+| Pages | `pages/` (`home`, `search`, `recents`, `collections`, `detail`, `explore`, `insights`, `listening` (its Listening tab), `settings`, `settings_analysis`, `settings_backup`, `tabbed`) |
 | Page building blocks | `list.rs` (every page is one virtualized `GtkListView`), `hero.rs`, `table.rs` (the track table), `cards.rs`, `chart.rs`, `widgets.rs`, `backdrop.rs` |
+| Cards to share | `recap/`: `mod.rs` (what a card says, the dialog, saving), `draw.rs` (the six layouts), `vinyl.rs` (the record's surface, discs, grain, the quiet around the text) |
 | Shell | `sidebar.rs`, `bar.rs`, `panels.rs` (info and queue), `lyrics.rs`, `menu.rs`, `dialogs.rs`, `coverview.rs` |
 | Playback glue | `player.rs`, `source.rs` (where the title leads), `resume.rs`, `radio.rs`, `mpris.rs` |
 | Background features | `background.rs` (work off the main thread), `analysis.rs`, `online.rs`, `mixes.rs`, `backup.rs`, `replacements.rs`, `liked.rs` |
@@ -195,6 +196,10 @@ How pages work:
 - **Rebuilds in place.** A page rebuilt by an edit stays hidden on top of the old one until it has scrolled to the same rows, then replaces it. That's why adding to a playlist or answering something in Insights doesn't jump.
 - **Tabbed pages.** Settings and Insights use `pages/tabbed.rs`: a compact header, a row of tabs, and a sticky bar (a window handle) with the title and the same tabs, kept in step.
 - **Sidebar.** Changing pages only moves the sidebar's highlight. The sidebar is rebuilt only when the library or the playlists change, so a double-click's second press never lands on a widget that was just replaced.
+- **Cards to share** (`recap/`) are made in three steps:
+  - The texts are laid out on the main loop.
+  - A worker loads the pictures, picks the colour, and paints the record's surface and discs.
+  - The main loop puts them together with the window's own renderer, into an image in memory.
 - **Cover view** (`coverview.rs`) draws the card itself.
   - Under a 3D transform, GTK 4.24's renderers only draw plain textures reliably (clips, gradients and text go through an offscreen that partial redraws cut short).
   - So every layer is a texture made at the card's size on screen: the cover, the paper, the text drawn into an image, the wear, and the light.

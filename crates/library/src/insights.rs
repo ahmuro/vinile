@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::Connection;
 
+use crate::listening::{self, Stats};
 use crate::model::norm;
 
 #[derive(Debug, Default, Clone)]
@@ -13,7 +14,7 @@ pub struct Insights {
     pub hygiene: Hygiene,
     pub quality: Quality,
     pub shape: Shape,
-    pub listening: Listening,
+    pub listening: Stats,
     /// Files that may have been replaced by a new version, waiting for a look.
     pub replace_suggestions: Vec<crate::replace::Suggestion>,
     /// Replacements done lately (not undone), newest first.
@@ -176,27 +177,6 @@ pub struct Shape {
     pub longest_album: Option<(i64, i64)>,
 }
 
-#[derive(Debug, Default, Clone)]
-pub struct Listening {
-    /// Counted plays by local hour.
-    pub by_hour: [i64; 24],
-    /// Counted plays by weekday, Monday first.
-    pub by_weekday: [i64; 7],
-    pub plays: i64,
-    /// Playbacks recorded by Vinile (imported history has no skips), and how many were skips.
-    pub events: i64,
-    pub skips: i64,
-    /// (artist id, counted plays), most first.
-    pub top_30d: Vec<(i64, i64)>,
-    pub top_all: Vec<(i64, i64)>,
-}
-
-impl Listening {
-    pub fn skip_rate(&self) -> Option<f64> {
-        (self.events > 0).then(|| self.skips as f64 / self.events as f64)
-    }
-}
-
 /// One track's quality, enough to tell sources apart.
 #[derive(Debug, Clone)]
 pub struct Format {
@@ -233,42 +213,6 @@ struct Row {
 fn khz(rate: i64) -> String {
     let k = rate as f64 / 1000.0;
     if k.fract() == 0.0 { format!("{k:.0}") } else { format!("{k:.1}") }
-}
-
-/// The local hour (0–23) and weekday (0 = Monday) of a time, in this computer's time zone.
-/// The zone's offset is looked up per hour of UTC, not for each play: SQLite's
-/// `strftime(…, 'localtime')` over 120,000 plays took 110 ms, more than the rest of Insights.
-#[derive(Default)]
-struct LocalClock {
-    offsets: HashMap<i64, i64>,
-}
-
-impl LocalClock {
-    fn hour_and_weekday(&mut self, ms: i64) -> (usize, usize) {
-        let s = ms.div_euclid(1000);
-        let hour_start = s.div_euclid(3600) * 3600;
-        let (a, b) = (self.offset_at(hour_start), self.offset_at(hour_start + 3600));
-        // The same at both ends: the hour's offset. Otherwise the clocks change in this hour
-        // (in the middle of it, in zones half an hour off UTC): this very time's.
-        let local = s + if a == b { a } else { utc_offset(s) };
-        // 1970-01-01 was a Thursday (3, counting from Monday).
-        (local.rem_euclid(86_400) as usize / 3600, (local.div_euclid(86_400) + 3).rem_euclid(7) as usize)
-    }
-
-    fn offset_at(&mut self, s: i64) -> i64 {
-        *self.offsets.entry(s).or_insert_with(|| utc_offset(s))
-    }
-}
-
-/// This computer's offset from UTC at that time (seconds east), daylight saving included.
-fn utc_offset(at_s: i64) -> i64 {
-    let t = at_s as libc::time_t;
-    // SAFETY: localtime_r only writes the `tm` it is given.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return 0;
-    }
-    tm.tm_gmtoff as i64
 }
 
 fn now_ms() -> i64 {
@@ -378,12 +322,66 @@ fn shares<K: Ord>(rows: &[Row], key: impl Fn(&Row) -> Option<K>, label: impl Fn(
     v
 }
 
-/// Every pair (a < b) of a group sorted by id.
 /// Two tracks with the same artist and title are taken for copies of one song when their lengths
 /// differ by no more than this.
 pub(crate) const COPY_MS: i64 = 2_000;
 
-fn pairs(g: &[i64]) -> impl Iterator<Item = (i64, i64)> + '_ {
+/// What tells whether two tracks are copies of one song.
+pub(crate) struct Copy<'a> {
+    pub audio: Option<&'a str>,
+    pub artist: &'a str,
+    pub title: &'a str,
+    pub ms: i64,
+}
+
+/// Group copies of a song: the same audio, or the same artist and title within [`COPY_MS`]
+/// (unless `apart` says those two are not). Each track's group, as the index of one of its tracks.
+pub(crate) fn group_copies(tracks: &[Copy], apart: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    fn find(p: &mut [usize], i: usize) -> usize {
+        let mut i = i;
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let union = |p: &mut Vec<usize>, a: usize, b: usize| {
+        let (ra, rb) = (find(p, a), find(p, b));
+        if ra != rb {
+            p[ra] = rb;
+        }
+    };
+    let mut parent: Vec<usize> = (0..tracks.len()).collect();
+    let mut by_audio: HashMap<&str, usize> = HashMap::new();
+    let mut by_name: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (i, t) in tracks.iter().enumerate() {
+        if let Some(a) = t.audio {
+            match by_audio.get(a) {
+                Some(&j) => union(&mut parent, i, j),
+                None => {
+                    by_audio.insert(a, i);
+                }
+            }
+        }
+        let title = norm(t.title);
+        if !title.is_empty() {
+            by_name.entry((norm(t.artist), title)).or_default().push(i);
+        }
+    }
+    for v in by_name.values() {
+        for (x, &i) in v.iter().enumerate() {
+            for &j in &v[x + 1..] {
+                if (tracks[i].ms - tracks[j].ms).abs() <= COPY_MS && !apart(i, j) {
+                    union(&mut parent, i, j);
+                }
+            }
+        }
+    }
+    (0..tracks.len()).map(|i| find(&mut parent, i)).collect()
+}
+
+/// Every pair (a < b) of a group.
+pub(crate) fn pairs(g: &[i64]) -> impl Iterator<Item = (i64, i64)> + '_ {
     g.iter().enumerate().flat_map(move |(i, &a)| g[i + 1..].iter().map(move |&b| (a.min(b), a.max(b))))
 }
 
@@ -492,16 +490,12 @@ pub fn compute(c: &Connection) -> anyhow::Result<Insights> {
         }
     }
 
-    // Primary artist of each track (first credit), and every credited artist.
-    let mut q = c.prepare("SELECT track_id, artist_id, position FROM track_artists")?;
-    let mut primary: HashMap<i64, i64> = HashMap::new();
-    let mut credited: HashMap<i64, i64> = HashMap::new(); // artist → tracks
+    // Every credited artist → tracks.
+    let mut q = c.prepare("SELECT track_id, artist_id FROM track_artists")?;
+    let mut credited: HashMap<i64, i64> = HashMap::new();
     let present: HashSet<i64> = rows.iter().map(|r| r.id).collect();
-    for x in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
-        let (t, a, pos) = x?;
-        if pos == 0 {
-            primary.insert(t, a);
-        }
+    for x in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (t, a) = x?;
         if present.contains(&t) {
             *credited.entry(a).or_default() += 1;
         }
@@ -573,49 +567,9 @@ pub fn compute(c: &Connection) -> anyhow::Result<Insights> {
     }
 
     // Probable duplicates: same audio, or same artist + title within 2 s.
-    let mut parent: Vec<usize> = (0..rows.len()).collect();
-    fn find(p: &mut [usize], i: usize) -> usize {
-        let mut i = i;
-        while p[i] != i {
-            p[i] = p[p[i]];
-            i = p[i];
-        }
-        i
-    }
-    let union = |p: &mut Vec<usize>, a: usize, b: usize| {
-        let (ra, rb) = (find(p, a), find(p, b));
-        if ra != rb {
-            p[ra] = rb;
-        }
-    };
-    let mut by_audio: HashMap<&str, usize> = HashMap::new();
-    let mut by_name: HashMap<(String, String), Vec<usize>> = HashMap::new();
-    for (i, r) in rows.iter().enumerate() {
-        if let Some(a) = r.audio_id.as_deref() {
-            match by_audio.get(a) {
-                Some(&j) => union(&mut parent, i, j),
-                None => {
-                    by_audio.insert(a, i);
-                }
-            }
-        }
-        let t = norm(&r.title);
-        if !t.is_empty() {
-            by_name.entry((norm(&r.artist), t)).or_default().push(i);
-        }
-    }
-    for v in by_name.values() {
-        for (x, &i) in v.iter().enumerate() {
-            for &j in &v[x + 1..] {
-                if (rows[i].duration_ms - rows[j].duration_ms).abs() <= COPY_MS {
-                    union(&mut parent, i, j);
-                }
-            }
-        }
-    }
+    let copies: Vec<Copy> = rows.iter().map(|r| Copy { audio: r.audio_id.as_deref(), artist: &r.artist, title: &r.title, ms: r.duration_ms }).collect();
     let mut groups: HashMap<usize, Vec<i64>> = HashMap::new();
-    for (i, r) in rows.iter().enumerate() {
-        let root = find(&mut parent, i);
+    for (r, root) in rows.iter().zip(group_copies(&copies, |_, _| false)) {
         groups.entry(root).or_default().push(r.id);
     }
     let mut dups: Vec<Vec<i64>> = groups.into_values().filter(|g| g.len() > 1).collect();
@@ -724,40 +678,8 @@ pub fn compute(c: &Connection) -> anyhow::Result<Insights> {
     shape.shortest = by_len.iter().take(5).map(|r| r.id).collect();
     shape.longest = by_len.iter().rev().take(5).map(|r| r.id).collect();
 
-    // Listening: when, and whom (one pass over the plays).
-    let mut listening = Listening::default();
-    (listening.events, listening.skips) = c.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(skipped), 0) FROM play_events WHERE end_reason != 'imported'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let since = now_ms() - 30 * 86_400_000;
-    let mut clock = LocalClock::default();
-    let mut q = c.prepare("SELECT track_id, started_at FROM play_events WHERE counted = 1")?;
-    let mut all: HashMap<i64, i64> = HashMap::new();
-    let mut recent: HashMap<i64, i64> = HashMap::new();
-    for x in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
-        let (t, at) = x?;
-        let (hour, weekday) = clock.hour_and_weekday(at);
-        listening.by_hour[hour] += 1;
-        listening.by_weekday[weekday] += 1;
-        listening.plays += 1;
-        if let Some(&a) = primary.get(&t) {
-            *all.entry(a).or_default() += 1;
-            if at >= since {
-                *recent.entry(a).or_default() += 1;
-            }
-        }
-    }
-    drop(q);
-    let top = |m: HashMap<i64, i64>| {
-        let mut v: Vec<(i64, i64)> = m.into_iter().collect();
-        v.sort_by_key(|&(a, n)| (std::cmp::Reverse(n), a));
-        v.truncate(10);
-        v
-    };
-    listening.top_all = top(all);
-    listening.top_30d = top(recent);
+    let now = now_ms();
+    let listening = listening::compute(c, now, &listening::offered(now))?;
 
     let replace_suggestions = crate::Library::replacement_suggestions(c)?;
     let replaced = crate::Library::recent_replacements(c, 200)?;
@@ -767,28 +689,6 @@ pub fn compute(c: &Connection) -> anyhow::Result<Insights> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn local_hours_and_weekdays_match_sqlites() {
-        // Every 37 minutes over three years (daylight saving changes included), in this
-        // computer's time zone: what SQLite's localtime says. (Checked with TZ set to zones
-        // with daylight saving, and half an hour or 45 minutes off UTC.)
-        let c = Connection::open_in_memory().unwrap();
-        let mut clock = LocalClock::default();
-        let start = 1_700_000_000_000i64;
-        for k in 0..(3 * 365 * 24 * 60 / 37) {
-            let at = start + k * 37 * 60_000 + 12_345;
-            let (h, w): (i64, i64) = c
-                .query_row(
-                    "SELECT CAST(strftime('%H', ?1 / 1000, 'unixepoch', 'localtime') AS INTEGER),
-                            CAST(strftime('%w', ?1 / 1000, 'unixepoch', 'localtime') AS INTEGER)",
-                    [at],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            assert_eq!(clock.hour_and_weekday(at), (h as usize, ((w + 6) % 7) as usize), "at {at}");
-        }
-    }
 
     fn f(id: i64, codec: &str, lossless: bool, rate: i64, bits: Option<i64>, kbps: i64) -> Format {
         Format { id, codec: codec.into(), lossless, sample_rate: rate, bit_depth: bits, bitrate: kbps }

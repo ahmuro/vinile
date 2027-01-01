@@ -31,7 +31,7 @@ A local music player for Linux, written in Rust with GTK 4 and libadwaita. It pl
 - Scrobbling to Last.fm, Libre.fm and ListenBrainz, with an offline queue, plus a one-time import of your Last.fm or Libre.fm play history.
 
 **Also**
-- **Insights:** your collection at a glance, listening habits, audio quality (including albums of mixed quality), things worth tidying up, and replaced files.
+- **Insights:** your collection at a glance, what you listened to (with cards to share), audio quality (including albums of mixed quality), things worth tidying up, and replaced files.
 - **Backups:** one zip with your plays, likes, settings and (optionally) analysis results. You see a preview of what matches before restoring, and a backup is made every week automatically.
 - **Tray icon,** on desktops that have a tray: what plays, skip, and a way back to the window while the music plays on without it.
 - **Your colours:** the accent from the artwork, your desktop or your own choice; near-black, black or dark grey.

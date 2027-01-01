@@ -11,6 +11,7 @@ pub mod edit;
 mod id3;
 pub mod identity;
 pub mod insights;
+pub mod listening;
 pub mod mixes;
 pub mod model;
 pub mod online;

@@ -199,7 +199,7 @@ The first decisions came from a real library of 2,821 tracks (about 3,150 by mid
 | Insights | 240 ms | 95 ms |
 
 - The 1.4 GB came from keeping every embedded cover's bytes until the scan wrote its batch; they're now dropped once hashed and rendered.
-- Play counts come from an index alone, Home is built once at start, Insights' hour chart converts time zones per hour rather than per play, and freed memory is returned after a large scan.
+- Play counts come from an index alone, Home is built once at start, Insights converts time zones per hour rather than per play, and freed memory is returned after a large scan.
 - The snapshot and mixes stay on the main thread: both are under 100 ms at 20,000 tracks, and moving the snapshot to a worker would mean separating its data from its textures.
 - jemalloc scanned 3% faster but used 1.7× the memory, and tcmalloc was no faster, so glibc's allocator stays. A first scan is mostly cover rendering (three Lanczos3 resizes); a cheaper filter would save 14–25% of a one-time job, so cover quality stays.
 
@@ -352,6 +352,26 @@ Five tabs: the collection, listening, audio quality, tidying up, and replaced fi
 - **Small covers** are those under 600 px: 640 px is the most common size, and a 640 threshold would have flagged about seven times as many albums.
 - **Tidying up:** missing track numbers, years, genres or artwork; no MusicBrainz IDs; albums with more than one year or split in two by their album artist; probable duplicates (same audio, or same artist and title within 2 s; dismissable per pair); missing files; broken playlist entries.
 - Left out: suspected transcodes, which need judgement per file.
+
+### Listening
+
+- **One range for the whole tab**, charts and skip rate included, so its numbers can be compared. "Last 12 months" is twelve full months up to today, across calendar years. The calendar year is offered only in December (this one) and January (the last one), when people look back at it; for the rest of the time the last 12 months say more than a year half done.
+- **Ranking is by plays**, as everywhere in Vinile; a tie goes to the one listened to longer.
+- **Copies of a song count as one.** The same audio is always one song. The same artist and title within 2 s is one too, unless the pair was dismissed as duplicates in Tidying up: that answer says they are different songs.
+- **Songs whose file is gone still count**, by name. What was heard was heard.
+- **Artists heard for the first time** needs history from before the range, at least as long as the range. With less, nearly every artist would look new.
+- Days, hours and weekdays are local time, daylight saving included.
+
+### Cards
+
+- **Their own look:** light on the surface of a record, with film grain and touches of the accent colour. The records drawn on it are nearly black, as real ones are. The app's icon and name and the dates are on every card, so a picture passed on still says what it is.
+- **Two shapes with a layout each**, rather than one cropped or padded into the other.
+- **The colour comes from the picture of number 1**, which makes each card its owner's. A switch gives the app's accent instead.
+- **Text stays readable with any colour and picture.** The light is pressed down around the text, slowly enough not to show as a box, until the contrast is at least 4.5. The checks measure it on finished cards.
+- **Long names:** the names of a list shrink together, then are cut; the names beside covers and records take two lines first. Fewer than five entries, or no pictures, still make a card.
+- **Artists without a picture** show the cover of their album played most.
+- **Never in the music folder.** Vinile writes nothing but playlists there. In Flatpak a chosen file shows under a path of the desktop's portal, so the real place of its folder is asked for (the file itself may not exist yet).
+- **The name chosen is the name written.** ".png" is added only when that can't overwrite a file the dialog didn't ask about, and never through the portal, which gives access to the chosen name alone.
 
 ## Robustness
 

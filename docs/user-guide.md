@@ -52,6 +52,7 @@ Every track list works the same way:
 ## Finding music
 
 - **Home:**
+  - In December and January, **See your 2026** (or whichever year it is): that year in Insights, with [cards to share](#cards-to-share).
   - Continue playing: what you left part-way, with its progress.
   - Made for you: Discovery, daily mixes, forgotten favourites.
   - Recently played, moods, your playlists, most played, liked tracks, genre mixes, decades, and recently added.
@@ -234,7 +235,13 @@ Keys, secrets and sign-ins are kept in the system keyring. Without a keyring, th
 - **Collection:**
   - Tracks, albums, artists, album artists, playlists, total time, size on disk, and plays.
   - **The shape of your collection:** albums by release year, owned and played by decade, average album length by decade, artists by how many tracks you have, and the longest album with the longest and shortest tracks.
-- **Listening:** plays by hour and weekday, your skip rate (only for playbacks recorded by Vinile; imported history has no skips), and your top artists for the last 30 days and all time.
+- **Listening**, for the last 30 days, the last 12 months or all time (in December and January also for the year):
+  - Plays, time listened, different songs and artists, top genre, most active day, longest run of days with music, and artists heard for the first time (once your history is long enough to tell).
+  - **Top artists** and **Top songs**, ten of each. A click opens the artist, or the song in its album; the Play button plays the top songs in order.
+  - Plays by hour and weekday, and your skip rate.
+  - Copies of a song (on a single, an album, a best-of) count as one song. Songs whose file is gone still count.
+  - Imported plays don't say how long you listened, so each counts as the whole track; they have no skips either.
+  - **Save a card…** makes [a picture to share](#cards-to-share).
 - **Quality:**
   - Lossless vs lossy (by tracks and by size), formats, sample rates, lossy bitrates and lossless bit depths.
   - **Albums of mixed quality:** albums whose tracks come from different sources, for example a lossy track among lossless ones, clearly different bitrates, or different formats. The odd tracks out are named, and chips filter by kind.
@@ -248,6 +255,16 @@ Keys, secrets and sign-ins are kept in the system keyring. Without a keyring, th
 - **Replaced files:** possible new versions of missing files waiting for your answer, and the recent replacements with **Undo**. When something is waiting, the tab's name says how many ("Replaced files · 2").
 
 Insights only reads; it never changes your files.
+
+### Cards to share
+
+**Save a card…** (Insights → Listening) turns what you listened to into a picture, for the time picked above it. In the preview, choose:
+
+- **What it shows:** a summary, your top 5 artists, or your top 5 songs.
+- **Its shape:** vertical (1080 × 1920, for a phone) or square (1080 × 1080).
+- **Its colour:** from the picture of your number 1, or the app's accent colour.
+
+**Save image…** writes a PNG wherever you like, except in your music folder: Vinile writes only playlists there. **Copy** puts the picture on the clipboard. Cards are made on your computer, and nothing is sent anywhere.
 
 ## Files that change: renames and new versions
 

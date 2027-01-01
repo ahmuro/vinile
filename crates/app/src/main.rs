@@ -24,6 +24,7 @@ mod nav;
 mod online;
 mod pages;
 mod radio;
+mod recap;
 mod replacements;
 mod resume;
 mod source;
@@ -731,6 +732,14 @@ fn after_scan(app: &Rc<App>, a: &Args) {
             let (pid, ids) = (p.id, has.iter().take(2).copied().chain(other).collect::<Vec<_>>());
             drop(s);
             app.add_ids_to_playlist(pid, &ids, None);
+        }
+        // The card dialog of the last 30 days.
+        Some("card") => {
+            let now = pages::listening::now_ms();
+            let stats = app.lib.reader().and_then(|c| vinile_library::listening::compute(&c, now, &[vinile_library::listening::Range::Days30]));
+            if let Ok(s) = stats {
+                recap::open(app, &s.0[0]);
+            }
         }
         _ => {}
     }

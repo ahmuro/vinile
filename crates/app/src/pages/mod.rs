@@ -6,6 +6,7 @@ mod detail;
 mod explore;
 mod home;
 pub mod insights;
+pub mod listening;
 mod recents;
 mod search;
 pub mod settings;

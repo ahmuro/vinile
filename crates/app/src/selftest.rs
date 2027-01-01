@@ -301,6 +301,16 @@ pub fn run(app: &Rc<App>) -> bool {
     }
 
     mix_checks(app, pid, &mut check, &pump);
+    // A card is never saved in the music folder (this one is a scratch copy).
+    {
+        let card: gtk::gdk::Texture = crate::art::texture(&image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255])));
+        let file = app.lib.root().join("zz card.png");
+        let got = Rc::new(std::cell::RefCell::new(None));
+        let g = got.clone();
+        crate::recap::save_to(app, &card, file.clone(), move |r| *g.borrow_mut() = Some(r.is_err()));
+        pump(300);
+        check("cards: the music folder is refused", *got.borrow() == Some(true) && !file.exists(), format!("{:?}, there: {}", got.borrow(), file.exists()));
+    }
     replace_checks(app, &mut check);
 
     let mut routes = vec![
@@ -873,6 +883,200 @@ fn replace_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
     app.go(Route::Home);
     app.reload();
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Insights → Listening, on this profile's own history: every range, its rankings and its Play
+/// button, and the line on Home around New Year.
+fn listening_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String), pump: &dyn Fn(u64)) {
+    use adw::prelude::*;
+    use crate::pages::listening::{now_ms, open, range_name};
+    use vinile_library::listening::{compute, offered, recap_year, Range};
+    let now = now_ms();
+    let stats = match app.lib.reader().and_then(|c| compute(&c, now, &offered(now))) {
+        Ok(s) => s,
+        Err(e) => return check("listening: computed", false, format!("{e:#}")),
+    };
+    let content = || app.window.content().unwrap_or_else(|| app.window.clone().upcast());
+    fn labels(w: &gtk::Widget, out: &mut Vec<String>) {
+        if let Some(l) = w.downcast_ref::<gtk::Label>().filter(|l| l.is_mapped()) {
+            out.push(l.text().into());
+        }
+        let mut c = w.first_child();
+        while let Some(ch) = c {
+            labels(&ch, out);
+            c = ch.next_sibling();
+        }
+    }
+    fn with_class(w: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+        if w.has_css_class(class) && w.is_mapped() {
+            return Some(w.clone());
+        }
+        let mut c = w.first_child();
+        while let Some(ch) = c {
+            if let Some(x) = with_class(&ch, class) {
+                return Some(x);
+            }
+            c = ch.next_sibling();
+        }
+        None
+    }
+    open(app, Range::Days30);
+    pump(600);
+    for l in &stats.0 {
+        let name = range_name(l.range);
+        match crate::find_button(&content(), &name).and_downcast::<gtk::ToggleButton>() {
+            Some(b) => b.set_active(true),
+            None => check(&format!("listening: {name} can be picked"), false, "no such button".into()),
+        }
+        pump(150);
+        let mut seen = Vec::new();
+        labels(&content(), &mut seen);
+        let wanted: Vec<String> = [crate::widgets::fmt_count(l.plays as usize)]
+            .into_iter()
+            .chain(l.top_artists.iter().map(|a| a.name.clone()))
+            .chain(l.top_songs.iter().map(|s| s.title.clone()))
+            .collect();
+        let missing: Vec<&String> = wanted.iter().filter(|w| l.plays > 0 && !seen.contains(w)).collect();
+        check(&format!("listening: {name} shows its plays, artists and songs"), missing.is_empty(), format!("{missing:?}"));
+    }
+    // The Play button plays the ranking in its order, and the title leads back here.
+    open(app, Range::All);
+    pump(400);
+    let all = stats.get(Range::All).filter(|l| l.top_songs.iter().filter(|s| s.present).count() > 1);
+    if let Some(l) = all {
+        let first = l.top_songs.iter().filter(|s| s.present).map(|s| s.track).collect::<Vec<_>>();
+        if let Some(b) = with_class(&content(), "sn-tops-play").and_downcast::<gtk::Button>() {
+            b.emit_clicked();
+        }
+        pump(900);
+        let (ctx, queue) = {
+            let q = app.player().player.queue();
+            (q.context_id.clone(), q.current().into_iter().map(|i| i.track_id).chain(q.context_upcoming(20).iter().map(|i| i.track_id)).collect::<Vec<_>>())
+        };
+        check("listening: Play plays the top songs in order", ctx.as_deref() == Some("insights:all") && queue == first, format!("{ctx:?} {queue:?} for {first:?}"));
+        check("listening: the playing title leads back to Insights", crate::source::context_route(app, "insights:all") == Some(Route::Insights), String::new());
+        app.player().send(vinile_playback::engine::Command::Stop);
+    }
+    // Around New Year, Home leads to the year.
+    if let Some(y) = recap_year(now) {
+        app.go(Route::Home);
+        pump(500);
+        let b = crate::find_button(&content(), &format!("See your {y}"));
+        let enough = stats.get(Range::Year(y)).is_some_and(|l| l.plays >= 20);
+        check("listening: Home offers the year when it has plays", b.is_some() == enough, format!("{} with {enough}", b.is_some()));
+        if let Some(b) = b {
+            b.emit_clicked();
+            pump(500);
+            let on = crate::find_button(&content(), &y.to_string()).and_downcast::<gtk::ToggleButton>().is_some_and(|b| b.is_active());
+            check("listening: Home's button opens the year", app.route() == Route::Insights && on, format!("{:?} {on}", app.route()));
+        }
+    }
+    if let Some(l) = stats.0.iter().find(|l| l.plays > 0) {
+        card_checks(app, l, check, pump);
+    }
+    crate::pages::insights::set_tab(crate::pages::insights::COLLECTION);
+}
+
+/// The cards to share: every kind and shape, with little to show and with long names, can be
+/// read, and is saved whole. (Copy is left alone: it would change the clipboard.)
+fn card_checks(app: &Rc<App>, l: &vinile_library::listening::Listening, check: &mut dyn FnMut(&str, bool, String), pump: &dyn Fn(u64)) {
+    use adw::prelude::*;
+    use crate::recap::{make, save_to, Card, Choice, Kind, Shape};
+    let wait = |got: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if got() {
+                return;
+            }
+            pump(50);
+        }
+    };
+    let card = |l: &vinile_library::listening::Listening, c: Choice| -> anyhow::Result<Card> {
+        let got = Rc::new(std::cell::RefCell::new(None));
+        let g = got.clone();
+        make(app, l, c, true, move |r| *g.borrow_mut() = Some(r));
+        wait(&|| got.borrow().is_some());
+        got.take().unwrap_or_else(|| Err(anyhow::anyhow!("no answer")))
+    };
+    // As it is; with the longest names and no genre; with one of each, whose files are gone.
+    let mut long = l.clone();
+    long.genre = None;
+    for a in &mut long.top_artists {
+        a.name = format!("{} and the Philharmonic Orchestra of Everywhere 楽団", a.name);
+    }
+    for s in &mut long.top_songs {
+        s.title = format!("{} (Live at the Old Theatre, Remastered) 東京", s.title);
+        s.artist = format!("{} featuring Several Others", s.artist);
+    }
+    let mut one = l.clone();
+    one.top_artists.truncate(1);
+    one.top_songs.truncate(1);
+    one.top_artists.iter_mut().for_each(|a| (a.id, a.cover) = (-1, None));
+    one.top_songs.iter_mut().for_each(|s| (s.track, s.present, s.art) = (-1, false, None));
+    let dir = std::env::var("PLAYCHECK_SHOTS").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join(format!("vinile-cards-{}", std::process::id())));
+    let _ = std::fs::create_dir_all(&dir);
+    let mut bad = Vec::new();
+    for (what, l) in [("as it is", l), ("long names", &long), ("one of each", &one)] {
+        for kind in [Kind::Summary, Kind::Artists, Kind::Songs] {
+            for shape in [Shape::Tall, Shape::Square] {
+                let c = Choice { kind, shape, app_colour: what == "long names" };
+                let name = format!("card {kind:?} {shape:?} {what}");
+                let made = match card(l, c) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        bad.push(format!("{name}: {e:#}"));
+                        continue;
+                    }
+                };
+                let (contrast, text) = made.contrast.clone().unwrap_or_default();
+                if contrast < 4.5 || !made.texts_in_place {
+                    bad.push(format!("{name}: contrast {contrast:.1} of “{text}”, in place {}", made.texts_in_place));
+                }
+                let file = dir.join(format!("{name}.png").replace(' ', "-"));
+                let saved = Rc::new(std::cell::RefCell::new(None));
+                let s = saved.clone();
+                save_to(app, &made.texture, file.clone(), move |r| *s.borrow_mut() = Some(r));
+                wait(&|| saved.borrow().is_some());
+                let size = image::open(&file).map(|i| (i.width(), i.height())).unwrap_or_default();
+                if size != shape.size() {
+                    bad.push(format!("{name}: saved as {size:?}, {:?}", saved.borrow()));
+                }
+            }
+        }
+    }
+    check("cards: 18 cards are readable, whole and saved", bad.is_empty(), bad.join("; "));
+    // The dialog shows a card, and another one for another choice.
+    crate::recap::open(app, l);
+    let window: gtk::Widget = app.window.clone().upcast();
+    let ready = || crate::find_button(&window, "Save image…").is_some_and(|b| b.is_sensitive());
+    fn shown(w: &gtk::Widget) -> Option<gtk::gdk::Paintable> {
+        if let Some(p) = w.downcast_ref::<gtk::Picture>().filter(|p| p.has_css_class("sn-recap-card")) {
+            return p.paintable();
+        }
+        let mut c = w.first_child();
+        while let Some(ch) = c {
+            if let Some(x) = shown(&ch) {
+                return Some(x);
+            }
+            c = ch.next_sibling();
+        }
+        None
+    }
+    wait(&ready);
+    let first = shown(&window);
+    if let Some(b) = crate::find_button(&window, "Square").and_downcast::<gtk::ToggleButton>() {
+        b.set_active(!b.is_active());
+    }
+    wait(&|| shown(&window) != first && ready());
+    let second = shown(&window);
+    let (w1, h2) = (first.as_ref().map(|p| p.intrinsic_height()), second.as_ref().map(|p| p.intrinsic_height()));
+    check("cards: the dialog shows what is chosen", ready() && (w1, h2) == (Some(1920), Some(1080)), format!("{w1:?} then {h2:?}"));
+    if let Some(d) = app.window.visible_dialog() {
+        d.force_close();
+    }
+    pump(400);
+    if std::env::var("PLAYCHECK_SHOTS").is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Start each kind of radio through the real player and check the queue it lines up.
@@ -1659,6 +1863,7 @@ pub fn play_checks(app: &Rc<App>) -> bool {
         }
         None => check("insights: computed", ins.is_ok(), format!("{:?}", ins.err())),
     }
+    listening_checks(app, &mut check, &pump);
     // Info: an analysed track with no mood standing out says so; one with moods shows chips.
     {
         let (quiet, moody) = {
@@ -2145,7 +2350,7 @@ pub fn play_checks(app: &Rc<App>) -> bool {
         );
         // What it calls plays are those that count, as Insights and the Plays column count them.
         let counted: i64 = app.lib.reader().and_then(|c| Ok(c.query_row("SELECT COUNT(*) FROM play_events WHERE counted = 1", [], |r| r.get(0))?)).unwrap_or(-1);
-        let ins_plays = app.lib.reader().and_then(|c| vinile_library::insights::compute(&c)).map(|i| i.listening.plays).unwrap_or(-2);
+        let ins_plays = app.lib.reader().and_then(|c| vinile_library::insights::compute(&c)).map(|i| i.listening.plays()).unwrap_or(-2);
         check(
             "backup: its play count is Insights' (skips and short listens left out)",
             matches!(&m, Some(Ok(m)) if m.counts.counted_plays as i64 == counted && counted == ins_plays),

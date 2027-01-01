@@ -557,8 +557,8 @@ fn insights_over_the_sample_library() {
     // Sample tracks sit loose in one folder: nothing is split, and nobody played anything yet.
     assert!(i.hygiene.split_albums.is_empty());
     assert!(i.hygiene.vanished.is_empty());
-    assert_eq!(i.listening.plays, 0);
-    assert_eq!(i.listening.skip_rate(), None);
+    assert_eq!(i.listening.plays(), 0);
+    assert!(i.listening.0.iter().all(|l| l.skip_rate().is_none()));
     // Every track without a year shows up once.
     let no_year: i64 = one(&c, "SELECT COUNT(*) FROM tracks WHERE COALESCE(original_year, year) IS NULL", []);
     assert_eq!(vinile_library::insights::Hygiene::count(&i.hygiene.no_year) as i64, no_year);

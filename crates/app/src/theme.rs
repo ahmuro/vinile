@@ -123,6 +123,11 @@ pub fn desktop_accent() -> Option<[u8; 3]> {
 }
 
 impl App {
+    /// The one accent of the whole app, when it isn't each picture's own.
+    pub fn accent(&self) -> Option<[u8; 3]> {
+        Theme::new(&self.settings.borrow(), desktop_accent()).accent
+    }
+
     /// Show the appearance the settings ask for.
     pub fn apply_theme(&self) {
         self.palettes.set_theme(Theme::new(&self.settings.borrow(), desktop_accent()));

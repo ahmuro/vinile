@@ -120,7 +120,7 @@ All options except `--music` and `--version` are for development. Options that n
 | `--frames <N>` | Also save the next N painted frames (`<png>-fK.png`), to catch blinks and jumps |
 | `--reload-after <ms>` | Rebuild the library snapshot this long after the page opened (what an edit does) |
 | `--click <label or tooltip>` | Press that button, or flip the switch with that title, 800 ms after the page opens; `--click-twice` presses it again 800 ms later |
-| `--dialog <kind>` | `new-playlist`, `delete-playlist`, `already-there` (adding tracks the first playlist has), `menu`, `menu-sub` (the track menu, with its Add to playlist submenu), `popover`, `popover-sub` (the menu a `--click` opened) |
+| `--dialog <kind>` | `new-playlist`, `delete-playlist`, `already-there` (adding tracks the first playlist has), `menu`, `menu-sub` (the track menu, with its Add to playlist submenu), `popover`, `popover-sub` (the menu a `--click` opened), `card` (a card of the last 30 days) |
 | `--autoplay` | Play the first playlist (or all tracks) |
 | `--radio <spec>` | Start a radio once analysis is loaded: `track:<title>`, `album:…`, `artist:…`, `genre:…`, `playlist:…`, `mood:<id>` |
 | `--cover <album> [--cover-back]` | Play an album and open the cover view, optionally turned over |
@@ -152,6 +152,7 @@ Each check run prints `ok` or `FAIL` per check, ends with `PASSED` or `FAILED`, 
   - Replaced files through the folder watcher (ffmpeg makes the new files), Insights' answers keeping their scroll position.
   - Radio and similarity, when the profile has analysis results.
   - The app icon and the app's own icons, built into the program.
+  - A card to share is refused in the music folder.
   - The first-run setup: it covers the app and its player bar, Continue leads to its choices, skipping it shows the app for good.
 
   To set it up (the settings file must be in `config/`, or it's ignored):
@@ -170,6 +171,8 @@ Each check run prints `ok` or `FAIL` per check, ends with `PASSED` or `FAILED`, 
   - Autoplay, the bar's title and where it leads, the sidebar's clicks and double-clicks on every playlist.
   - The bit-perfect words, the cover view (including GSK redraw comparisons), the order chip.
   - Insights (mixed albums, scroll kept on rebuilds), Settings' sticky bar.
+  - Insights' Listening tab: every range, playing the top songs, and Home's line in December and January (the rest of the year that one is skipped).
+  - The cards to share: each kind and shape, also with long names and with a single entry, is saved whole, and its text is readable (contrast of at least 4.5) and doesn't overlap. Copy isn't pressed: it would change your clipboard.
   - The top edge drags the window on every page, however far it is scrolled; Recents' filters in its bar.
   - Play buttons that turn into Pause: search's top result, cards, track rows.
   - The accent colour: from the artwork, picked by hand, and back, at once on the open page.

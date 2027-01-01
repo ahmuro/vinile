@@ -14,11 +14,20 @@ use crate::widgets::plural;
 
 /// A line inviting to turn analysis on, with a button to its settings.
 pub fn analysis_hint(app: &Rc<App>, text: &str) -> gtk::Widget {
-    hint(app, text, true)
+    let a = Rc::downgrade(app);
+    let open = move || {
+        if let Some(app) = a.upgrade() {
+            super::set_tab(3);
+            app.go(Route::Settings);
+        }
+    };
+    hint(text, Some(("Analysis settings", Box::new(open))))
 }
 
-/// A line of explanation (with a button to the analysis settings when `settings`).
-fn hint(app: &Rc<App>, text: &str, settings: bool) -> gtk::Widget {
+type Act = Box<dyn Fn()>;
+
+/// A line of explanation, with a button (its name and what it does) when there is one.
+pub(super) fn hint(text: &str, button: Option<(&str, Act)>) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     b.add_css_class("sn-page-hint");
     let icon = gtk::Image::from_icon_name("vinile-generated-symbolic");
@@ -29,19 +38,11 @@ fn hint(app: &Rc<App>, text: &str, settings: bool) -> gtk::Widget {
     l.set_xalign(0.0);
     l.set_hexpand(true);
     b.append(&l);
-    if !settings {
-        return b.upcast();
-    }
-    let go = gtk::Button::with_label("Analysis settings");
+    let Some((name, act)) = button else { return b.upcast() };
+    let go = gtk::Button::with_label(name);
     go.add_css_class("sn-secondary");
     go.set_valign(gtk::Align::Center);
-    let a = Rc::downgrade(app);
-    go.connect_clicked(move |_| {
-        if let Some(app) = a.upgrade() {
-            super::set_tab(3);
-            app.go(Route::Settings);
-        }
-    });
+    go.connect_clicked(move |_| act());
     b.append(&go);
     b.upcast()
 }
@@ -76,7 +77,7 @@ pub fn build(app: &Rc<App>) -> Page {
         pl.widget(section_title(title));
         pl.push(Block::Cards(CardSection::new(CardKind::Mix, ids, 0)));
         if title == "Made for you" && no_daily {
-            pl.widget(hint(app, "Daily mixes appear as you listen: they are made from the tracks you play and like, and others that sound like them.", false));
+            pl.widget(hint("Daily mixes appear as you listen: they are made from the tracks you play and like, and others that sound like them.", None));
         }
     }
     pl.relayout();

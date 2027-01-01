@@ -25,6 +25,7 @@ pub fn context_route(app: &App, context: &str) -> Option<Route> {
         ("search", _) if !arg.is_empty() => Route::Search,
         ("recents", _) => Route::Recents,
         ("home", _) => Route::Home,
+        ("insights", _) => Route::Insights,
         _ => return None,
     })
 }

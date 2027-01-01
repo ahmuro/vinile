@@ -35,8 +35,11 @@ fn main() -> anyhow::Result<()> {
     println!("decades {:?}", s.decades);
     println!("artist sizes {:?}, big {}", s.artist_sizes, s.big_artists.len());
     println!("longest album {:?}", s.longest_album);
-    let l = &i.listening;
-    println!("hours {:?}\nweekdays {:?}\nplays {} events {} skips {} rate {:?}", l.by_hour, l.by_weekday, l.plays, l.events, l.skips, l.skip_rate());
-    println!("top all {:?}\ntop 30d {:?}", l.top_all, l.top_30d);
+    for l in &i.listening.0 {
+        println!("{:?}: {} plays ({} imported), {} min, {} songs, {} artists ({:?} new), genre {:?}, best day {:?}, streak {}, skip rate {:?}", l.range, l.plays, l.imported, l.ms / 60_000, l.songs, l.artists, l.new_artists, l.genre, l.best_day, l.streak, l.skip_rate());
+        println!("  hours {:?}\n  weekdays {:?}", l.by_hour, l.by_weekday);
+        println!("  artists {:?}", l.top_artists.iter().map(|a| (&a.name, a.plays)).collect::<Vec<_>>());
+        println!("  songs {:?}", l.top_songs.iter().map(|s| (&s.title, s.plays, s.present)).collect::<Vec<_>>());
+    }
     Ok(())
 }
