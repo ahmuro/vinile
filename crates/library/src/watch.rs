@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{select, unbounded, Receiver, Sender};
-use notify::RecursiveMode;
+use notify::event::ModifyKind;
+use notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::{new_debouncer, DebounceEventResult};
 
 use crate::sync::kind_of;
@@ -36,8 +37,12 @@ pub fn start(lib: Arc<Library>) -> anyhow::Result<Watcher> {
         Ok(events) => {
             let paths: Vec<PathBuf> = events
                 .into_iter()
-                .flat_map(|e| e.event.paths)
-                .filter(|p| kind_of(p).is_some())
+                .flat_map(|e| {
+                    // A folder moved or deleted whole is one event, with none for what is in it.
+                    // (Its other events only say that something in it changed.)
+                    let whole = matches!(e.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)));
+                    e.event.paths.into_iter().filter(move |p| whole || kind_of(p).is_some())
+                })
                 .collect();
             if !paths.is_empty() {
                 let _ = tx.send(paths);
@@ -96,6 +101,14 @@ fn worker(lib: Arc<Library>, rx: Receiver<Vec<PathBuf>>, stop: Receiver<()>) {
         let due: Vec<PathBuf> = retries.iter().filter(|(_, (_, d))| *d <= now).map(|(p, _)| p.clone()).collect();
         for p in &due {
             batch.push(p.clone());
+        }
+        let (files, others): (Vec<PathBuf>, Vec<PathBuf>) = batch.into_iter().partition(|p| kind_of(p).is_some());
+        batch = files;
+        for p in others {
+            match lib.in_folder(&p) {
+                Ok(files) => batch.extend(files),
+                Err(e) => tracing::error!("{} could not be looked at: {e:#}", p.display()),
+            }
         }
         if batch.is_empty() {
             continue;

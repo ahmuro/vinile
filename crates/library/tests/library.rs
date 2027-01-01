@@ -195,6 +195,76 @@ fn watcher_picks_up_new_renamed_and_deleted_files() {
 }
 
 #[test]
+fn watcher_picks_up_whole_folders() {
+    // A folder that is moved, or deleted at once, is one event about the folder: none about
+    // what is in it.
+    let Some((tmp, root)) = small_library(&["Can_-_Thief.mp3"]) else { return };
+    let src = samples().unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(outside.join("Album/CD 1")).unwrap();
+    std::fs::copy(src.join("Bratty_-_tdbn.mp3"), outside.join("Album/CD 1/tdbn.mp3")).unwrap();
+    std::fs::copy(src.join("Radiohead_-_Life_in_a_Glasshouse.mp3"), outside.join("Album/life.mp3")).unwrap();
+    std::fs::write(outside.join("Album/list.m3u8"), "life.mp3\n").unwrap();
+    std::fs::write(outside.join("Album/cover.jpg"), "x").unwrap();
+    let (lib, _rx) = Library::open(&root, AppPaths::under(&tmp.path().join("app")), Options::default()).unwrap();
+    lib.reconcile(false).unwrap();
+    let _w = lib.watch().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let c = lib.reader().unwrap();
+    let here = || one::<String>(&c, "SELECT COALESCE(group_concat(path, '|'), '') FROM (SELECT path FROM tracks WHERE missing_since IS NULL ORDER BY path)", []);
+    let lists = || one::<i64>(&c, "SELECT COUNT(*) FROM playlists", []);
+    let mut wrong = Vec::new();
+    let mut wait = |what: &str, want: &str, playlists: i64| {
+        let t = Instant::now();
+        while (here().as_str(), lists()) != (want, playlists) && t.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if (here().as_str(), lists()) != (want, playlists) {
+            wrong.push(format!("{what}: {} ({} playlists)", here(), lists()));
+            lib.reconcile(false).unwrap();
+        }
+    };
+    let (thief, album) = ("Can_-_Thief.mp3", root.join("Album"));
+    std::fs::rename(outside.join("Album"), &album).unwrap();
+    wait("moved in", "Album/CD 1/tdbn.mp3|Album/life.mp3|Can_-_Thief.mp3", 1);
+    let id = |p: &str| one::<i64>(&c, "SELECT id FROM tracks WHERE path = ?1", [p]);
+    let before = id("Album/life.mp3");
+    std::fs::rename(&album, root.join("Best")).unwrap();
+    wait("renamed", "Best/CD 1/tdbn.mp3|Best/life.mp3|Can_-_Thief.mp3", 1);
+    assert_eq!(id("Best/life.mp3"), before, "the same track, with its history");
+    std::fs::rename(root.join("Best"), outside.join("Album")).unwrap();
+    wait("moved out, as to the trash", thief, 0);
+    std::fs::rename(outside.join("Album"), &album).unwrap();
+    wait("put back", "Album/CD 1/tdbn.mp3|Album/life.mp3|Can_-_Thief.mp3", 1);
+    assert_eq!(id("Album/CD 1/tdbn.mp3"), one::<i64>(&c, "SELECT MAX(id) FROM tracks WHERE path LIKE '%tdbn%'", []));
+    // What is done inside a folder that was moved in is seen too.
+    std::fs::rename(album.join("CD 1/tdbn.mp3"), album.join("CD 1/b.mp3")).unwrap();
+    wait("a file in it", "Album/CD 1/b.mp3|Album/life.mp3|Can_-_Thief.mp3", 1);
+    std::fs::remove_dir_all(album.join("CD 1")).unwrap();
+    wait("a folder in it deleted", "Album/life.mp3|Can_-_Thief.mp3", 1);
+    // A name that only begins the same is another folder's.
+    std::fs::create_dir(root.join("Album 2")).unwrap();
+    std::fs::copy(src.join("Bratty_-_tdbn.mp3"), root.join("Album 2/c.mp3")).unwrap();
+    wait("another", "Album 2/c.mp3|Album/life.mp3|Can_-_Thief.mp3", 1);
+    std::fs::remove_dir_all(&album).unwrap();
+    wait("deleted", "Album 2/c.mp3|Can_-_Thief.mp3", 0);
+    std::fs::rename(root.join("Album 2"), root.join(".hidden")).unwrap();
+    wait("hidden", thief, 0);
+    // And back to single files in a folder made just now.
+    std::fs::create_dir(&album).unwrap();
+    std::fs::copy(src.join("Bratty_-_tdbn.mp3"), album.join("a.mp3")).unwrap();
+    wait("a new folder", "Album/a.mp3|Can_-_Thief.mp3", 0);
+    // The music folder itself goes (its drive, say): that isn't taken for a clean-up.
+    // (Once nothing more is said about the copy just made.)
+    std::thread::sleep(Duration::from_millis(1_500));
+    std::fs::rename(&root, tmp.path().join("away")).unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    wait("the drive gone", "Album/a.mp3|Can_-_Thief.mp3", 0);
+    std::fs::rename(tmp.path().join("away"), &root).unwrap();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn shared_covers_are_linked_for_every_track() {
     // Several files with the same embedded cover in one scan batch (regression: tracks written
     // before the one that rendered the shared cover lost their artwork link).
@@ -1154,6 +1224,34 @@ fn made_up(files: &[(&str, u8)]) -> (tempfile::TempDir, PathBuf, std::sync::Arc<
     let (lib, _rx) = Library::open(&root, AppPaths::under(&tmp.path().join("app")), Options::default()).unwrap();
     lib.reconcile(false).unwrap();
     (tmp, root, lib)
+}
+
+#[test]
+fn a_scan_and_the_watcher_at_once_add_a_song_once() {
+    // At start-up both run: a song copied in just then is new to each of them.
+    for round in 0..15 {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Music");
+        std::fs::create_dir_all(&root).unwrap();
+        let songs: Vec<PathBuf> = (1..=12u8).map(|n| root.join(format!("{n}.wav"))).collect();
+        for (n, p) in (1..).step_by(2).zip(&songs) {
+            wav(p, n);
+        }
+        let (lib, _rx) = Library::open(&root, AppPaths::under(&tmp.path().join("app")), Options::default()).unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for n in 0..4 {
+                let (lib, start, songs) = (&lib, &start, &songs);
+                s.spawn(move || {
+                    start.wait();
+                    let r = if n == 0 { lib.reconcile(false) } else { lib.apply_paths(songs) };
+                    r.unwrap_or_else(|e| panic!("round {round}: {e:#}"));
+                });
+            }
+        });
+        let c = lib.reader().unwrap();
+        assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM tracks WHERE missing_since IS NULL", []), 12);
+    }
 }
 
 #[test]

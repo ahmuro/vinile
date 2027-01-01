@@ -24,6 +24,7 @@ pub mod key;
 pub mod listen;
 pub mod pair;
 pub mod phone;
+pub mod progress;
 pub mod secure;
 pub mod wire;
 
@@ -32,6 +33,7 @@ pub use key::{Identity, Key};
 pub use listen::{Event, Listener};
 pub use pair::{Invitation, Pairing};
 pub use phone::{Phone, PhoneOptions};
+pub use progress::Progress;
 pub use secure::Patience;
 
 /// Stops the work at a named point, as a crash there would (for tests).

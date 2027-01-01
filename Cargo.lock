@@ -8511,6 +8511,7 @@ dependencies = [
  "vinile-playback",
  "vinile-playlists",
  "vinile-radio",
+ "vinile-sync",
 ]
 
 [[package]]

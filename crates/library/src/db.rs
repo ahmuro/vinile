@@ -327,8 +327,14 @@ CREATE TABLE device_waiting (               -- its changes to tracks that aren't
 );
 "#;
 
+/// V13: what Settings → Phone shows of a phone while it isn't there.
+const V13: &str = r#"
+ALTER TABLE devices ADD COLUMN room INTEGER;                    -- bytes it has for songs: free, or taken by them already
+ALTER TABLE devices ADD COLUMN last TEXT NOT NULL DEFAULT '';   -- how the last sync went (JSON)
+"#;
+
 /// The version this Vinile's database has.
-pub const VERSION: i64 = 12;
+pub const VERSION: i64 = 13;
 
 fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
@@ -344,6 +350,7 @@ fn migrations() -> Migrations<'static> {
         M::up(V10),
         M::up(V11),
         M::up(V12),
+        M::up(V13),
     ])
 }
 

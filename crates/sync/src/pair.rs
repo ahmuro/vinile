@@ -13,6 +13,7 @@ use data_encoding::BASE32_NOPAD;
 
 use crate::computer::Computer;
 use crate::key::{Identity, Key};
+use crate::progress::Progress;
 use crate::secure::connect;
 use crate::wire::{Link, Message, PROTOCOL, unexpected};
 
@@ -73,6 +74,8 @@ pub struct Pairing {
 pub struct Paired {
     pub id: String,
     pub name: String,
+    /// Bytes it has for songs.
+    pub room: Option<u64>,
 }
 
 /// A name another device gave itself, fit to be shown.
@@ -98,7 +101,7 @@ impl Computer {
             let Some(Paired { id, .. }) = &phone else { return Err(e) };
             // It was cut off at the very end. Does the phone know this computer already?
             std::thread::sleep(Duration::from_millis(100 << again));
-            if self.dial(id, &[at]).is_ok() {
+            if self.dial(id, &[at], &Progress::default()).is_ok() {
                 break;
             }
             again += 1;
@@ -114,17 +117,18 @@ impl Computer {
     fn pair_once(&self, p: &Pairing, at: SocketAddr, phone: &mut Option<Paired>) -> anyhow::Result<()> {
         let mut link = Link::new(connect(at, &self.me, &p.invitation.once.key(), &self.patience)?);
         link.send(&Message::Pair { protocol: PROTOCOL, name: self.name.clone() })?;
-        let (id, called) = match link.recv()? {
-            Message::Paired { protocol, device, name } => {
+        let (id, called, room) = match link.recv()? {
+            Message::Paired { protocol, device, name, room } => {
                 anyhow::ensure!(protocol == PROTOCOL, "the phone has another version of Vinile: update the older one");
-                (device.parse::<Key>()?.to_string(), self::name(&name))
+                (device.parse::<Key>()?.to_string(), self::name(&name), room)
             }
             m => return Err(unexpected(&m)),
         };
         // First here, then there: a phone that thinks it is paired is.
         self.add_device(&id, &called)?;
         self.reached(&id, at)?;
-        *phone = Some(Paired { id, name: called });
+        self.has_room(&id, room)?;
+        *phone = Some(Paired { id, name: called, room });
         link.send(&Message::Kept)?;
         match link.recv()? {
             Message::Bye => Ok(()),
@@ -137,7 +141,7 @@ impl Computer {
     pub fn unpair(&self, device: &str, at: &[SocketAddr]) -> anyhow::Result<()> {
         self.remove_device(device)?;
         let tell = || -> anyhow::Result<()> {
-            let mut link = Link::new(self.dial(device, at)?.0);
+            let mut link = Link::new(self.dial(device, at, &Progress::default())?.0);
             link.send(&Message::Unpair)?;
             link.recv().map(drop)
         };

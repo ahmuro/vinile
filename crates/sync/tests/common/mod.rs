@@ -15,7 +15,7 @@ use vinile_library::plays::{End, PlayEvent};
 use vinile_library::{AppPaths, Library, Options};
 use vinile_sync::computer::Outcome;
 use vinile_sync::phone::{Heard, Synced};
-use vinile_sync::{Computer, Halt, Identity, Phone, PhoneOptions, Selection};
+use vinile_sync::{Computer, Halt, Identity, Phone, PhoneOptions, Progress, Selection};
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
@@ -228,7 +228,7 @@ impl World {
                 });
                 Ok(Wire { s: a, left: left.clone(), ends: ends.clone() })
             };
-            computer.sync(device, &connect, go_ahead)
+            computer.sync(device, &connect, go_ahead.then_some(usize::MAX), &Progress::default())
         });
         self.sent = bytes - left.load(Ordering::SeqCst);
         self.ends = ends.lock().unwrap().iter().map(|e| bytes - e).collect();

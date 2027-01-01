@@ -30,6 +30,7 @@ mod resume;
 mod source;
 mod palette;
 mod panels;
+mod phone;
 mod player;
 mod search;
 mod secrets;
@@ -269,7 +270,8 @@ fn resolve_page(app: &App, spec: &str) -> Option<Route> {
                 "library" => 2,
                 "analysis" => 3,
                 "online" => 4,
-                "backup" => 5,
+                "phone" => 5,
+                "backup" => 6,
                 _ => 0,
             });
             Route::Settings
@@ -519,6 +521,9 @@ fn open(
     tray::follow_settings(&app);
     app.show_current();
     app.start_library();
+    // A check never looks around on the network.
+    let config = app.settings_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    phone::start(&app, &config, a.data_dir.is_none(), !a.check());
     if welcome {
         welcome::attach(&app, a.welcome_step, a.welcome_backup.clone(), !dev);
     }

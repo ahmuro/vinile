@@ -118,6 +118,8 @@ pub struct Settings {
     pub notify_track_change: bool,
     /// Shortcuts that work in any app (the desktop's GlobalShortcuts portal).
     pub global_shortcuts: bool,
+    /// Sync with the paired phone whenever it asks (Settings → Phone).
+    pub phone_auto_sync: bool,
     /// Pause when the device being played to goes away (unplugged, switched off).
     pub pause_on_device_loss: bool,
     /// The first-run setup (Welcome) was started and not yet finished or skipped: it shows
@@ -167,6 +169,7 @@ impl Default for Settings {
             tray_icon: true,
             notify_track_change: false,
             global_shortcuts: false,
+            phone_auto_sync: true,
             pause_on_device_loss: true,
             welcome_pending: false,
             held_online: None,

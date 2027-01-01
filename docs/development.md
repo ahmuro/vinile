@@ -69,6 +69,7 @@ Building, testing, and checking changes without touching your real music, histor
   - `random.rs` plays out random lives: edits on both sides and by other programs, cuts, crashes, clocks apart, restored backups. It runs 120 of them; `VINILE_SYNC_RUNS=5000` runs more (45 s on 16 cores), `VINILE_SYNC_FROM` others, and `VINILE_SYNC_SEED` one that failed.
   - `network.rs` pairs and syncs over real connections on this computer, with someone in between who cuts, stalls, slows down and changes what passes, and with strangers at the door. One test needs mDNS on the loopback interface, so it only runs when asked: `cargo test -p vinile-sync --test network -- --ignored`.
   - After every sync they check that no file in the computer's music folder changed except playlists.
+  - To try Settings → Phone by hand, `cargo run -p vinile-sync --example phone -- <folder>` is a pretend phone on this computer: `pair VINILE:…` takes what `zbarimg` reads from a screenshot of the code, and `sync`, `play`, `like` and `list` do what its user would. Use a scratch profile (`--data-dir`) on a copy of some music: what it does is written in that library.
   - The long ones start one process per core: as threads of one process they spend most of their time waiting for each other.
 - **Real playlists:** `cargo test -p vinile-playlists -- --ignored` round-trips the `.m3u8` files of your music folder (read-only: `VINILE_MUSIC_DIR`, or the desktop's Music folder from `xdg-user-dir`) and checks that they come out byte for byte.
 
@@ -158,6 +159,7 @@ Each check run prints `ok` or `FAIL` per check, ends with `PASSED` or `FAILED`, 
   - Replaced files through the folder watcher (ffmpeg makes the new files), Insights' answers keeping their scroll position.
   - Radio and similarity, when the profile has analysis results.
   - The app icon and the app's own icons, built into the program.
+  - Settings → Phone with a pretend phone inside the program: pairing with the code, a sync over a slow connection that is stopped and goes on, changes coming back, less music chosen, many songs gone, a phone that isn't found, unpairing. `SELFTEST_ONLY=phone` runs only these.
   - A card to share is refused in the music folder.
   - The first-run setup: it covers the app and its player bar, Continue leads to its choices, skipping it shows the app for good.
 
@@ -230,6 +232,8 @@ The tests and checks are kept green: run them all before a change is committed.
 |---|---|
 | `RUST_LOG` | Log filter (default `info,symphonia=error,lofty=error`) |
 | `PLAYCHECK_SHOTS=<dir>` | Screenshots during `--playcheck` (and some self-test steps) |
+| `SELFTEST_ONLY=phone` | `--selftest` runs only its checks of Settings → Phone |
+| `SELFTEST_ONLY=phone-network` | …pairs with the pretend phone of `vinile-sync`'s examples instead, found on your network. It prints the code to give it (`phone: pair …`), then `phone: now you`: do something there, and `sync` |
 | `VINILE_DUMP=1` | With `--screenshot`: print widgets with a large minimum width (for layouts that won't shrink) |
 | `VINILE_GPU_HELPER=<path>` | Use this `vinile-gpu` binary |
 | `VINILE_GPU_TEST=crash:N\|hang:N\|wrong\|wrong-maest` | Fault injection in the helper, to test the fallback to the processor |

@@ -277,6 +277,12 @@ impl Phone {
         &self.me
     }
 
+    /// Bytes there are for songs: free, or taken by those that are here. `None`: can't be told.
+    pub(crate) fn room(&self) -> anyhow::Result<Option<u64>> {
+        let here: i64 = lock(&self.state).db.query_row("SELECT COALESCE(SUM(size), 0) FROM files WHERE NOT missing", [], |r| r.get(0))?;
+        Ok((self.free)(&self.music).map(|free| free.saturating_add(here as u64)))
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -608,7 +614,7 @@ impl Phone {
 
     fn sync<S: Read + Write>(&self, link: &mut Link<S>) -> anyhow::Result<Synced> {
         let library = lock(&self.state).get("hash")?.unwrap_or_default();
-        link.send(&Message::Welcome { protocol: PROTOCOL, device: self.id.clone(), now: (self.clock)(), database: db::VERSION, library })?;
+        link.send(&Message::Welcome { protocol: PROTOCOL, device: self.id.clone(), now: (self.clock)(), database: db::VERSION, library, room: self.room()? })?;
         let Message::Since { n: from, offset } = link.recv()? else { anyhow::bail!("the computer didn't say what it has") };
 
         // What it hasn't had.
@@ -702,7 +708,7 @@ impl Phone {
     /// aren't wanted any more go.
     fn copy_all<S: Read + Write>(&self, link: &mut Link<S>) -> anyhow::Result<Report> {
         let mut report = Report::default();
-        let (mut jobs, remove) = {
+        let (mut jobs, remove, songs, bytes) = {
             let s = lock(&self.state);
             let Some(lib) = &s.lib else { anyhow::bail!("no library to copy songs for") };
             let chosen: Vec<i64> = s.get("chosen")?.map_or(Ok(Vec::new()), |c| serde_json::from_str(&c))?;
@@ -728,14 +734,16 @@ impl Phone {
                 }
             }
             // The pictures first: they are small, and the lists show them.
+            let (songs, bytes) = (plan.songs.len(), plan.songs.iter().map(|w| w.size as u64).sum());
             let jobs: Vec<Job> = pictures.into_iter().chain(plan.songs.into_iter().map(Job::Song)).collect();
-            (jobs, plan.remove)
+            (jobs, plan.remove, songs, bytes)
         };
         if !jobs.is_empty() {
             let many = jobs.len().min(CONNECTIONS) - 1;
             let work = Arc::new(Work::new(std::mem::take(&mut jobs), report));
             *lock(&self.work) = Some(work.clone());
             let copied = (|| {
+                link.send(&Message::Copying { songs, bytes })?;
                 if many > 0 {
                     link.send(&Message::Connections(many))?;
                 }

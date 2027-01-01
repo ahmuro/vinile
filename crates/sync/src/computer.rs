@@ -18,7 +18,8 @@ use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 use crate::apply::{Files, Target, Trash, last_applied};
 use crate::files::{Report, picture};
 use crate::key::{Identity, Key};
-use crate::secure::{NotPaired, Patience, ToPhone, Unreachable, connect};
+use crate::progress::{Came, Progress, Stage, Stopped};
+use crate::secure::{NotPaired, Patience, ToPhone, Unreachable, connect, refused};
 use crate::wire::{Kind, Link, Message, PROTOCOL, unexpected};
 use crate::{Halt, Halted, Steps, now_ms};
 
@@ -56,10 +57,67 @@ impl Selection {
         let given = params![self.everything, self.liked, json(&self.albums)?, json(&self.artists)?, json(&self.playlists)?];
         Ok(q.query_map(given, |r| r.get(0))?.collect::<Result<_, _>>()?)
     }
+
+    /// How many songs, and how many bytes they take.
+    pub fn size(&self, c: &Connection) -> anyhow::Result<(usize, u64)> {
+        let tracks = self.tracks(c)?;
+        let sum = "SELECT COALESCE(SUM(size), 0) FROM tracks WHERE id IN (SELECT value FROM json_each(?1))";
+        let bytes: i64 = c.query_row(sum, [serde_json::to_string(&tracks)?], |r| r.get(0))?;
+        Ok((tracks.len(), bytes as u64))
+    }
+}
+
+/// Something to pick for a [`Selection`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    /// What the selection calls it.
+    pub key: String,
+    pub name: String,
+    /// The artist of an album.
+    pub by: String,
+    pub songs: usize,
+    pub bytes: u64,
+}
+
+fn choices(c: &Connection, sql: &str) -> anyhow::Result<Vec<Choice>> {
+    let row = |r: &rusqlite::Row| Ok(Choice { key: r.get(0)?, name: r.get(1)?, by: r.get(2)?, songs: r.get::<_, i64>(3)? as usize, bytes: r.get::<_, i64>(4)? as u64 });
+    Ok(c.prepare(sql)?.query_map([], row)?.collect::<Result<_, _>>()?)
+}
+
+/// The playlists, by name. (Empty ones too: songs may come.)
+pub fn playlists(c: &Connection) -> anyhow::Result<Vec<Choice>> {
+    choices(
+        c,
+        "SELECT p.uid, p.title, '', COUNT(t.id), COALESCE(SUM(t.size), 0) FROM playlists p
+         LEFT JOIN (SELECT DISTINCT playlist_id, track_id FROM playlist_entries) e ON e.playlist_id = p.id
+         LEFT JOIN tracks t ON t.id = e.track_id AND t.missing_since IS NULL
+         GROUP BY p.id ORDER BY p.title COLLATE NOCASE, p.id",
+    )
+}
+
+/// The artists with songs here, their own or on an album of theirs.
+pub fn artists(c: &Connection) -> anyhow::Result<Vec<Choice>> {
+    choices(
+        c,
+        "SELECT a.norm, a.name, '', COUNT(*), SUM(t.size) FROM artists a
+         JOIN (SELECT artist_id, track_id FROM track_artists
+               UNION SELECT b.artist_id, t.id FROM albums b JOIN tracks t ON t.album_id = b.id) x ON x.artist_id = a.id
+         JOIN tracks t ON t.id = x.track_id AND t.missing_since IS NULL
+         GROUP BY a.id ORDER BY a.norm",
+    )
+}
+
+pub fn albums(c: &Connection) -> anyhow::Result<Vec<Choice>> {
+    choices(
+        c,
+        "SELECT b.key, b.title, b.artist_display, COUNT(*), SUM(t.size) FROM albums b
+         JOIN tracks t ON t.album_id = b.id AND t.missing_since IS NULL
+         GROUP BY b.id ORDER BY b.title COLLATE NOCASE, b.artist_display COLLATE NOCASE",
+    )
 }
 
 /// Songs that are gone since the phone was last told.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Gone {
     pub songs: usize,
     /// How many there were.
@@ -71,13 +129,36 @@ pub struct Gone {
 /// How a sync went, on the computer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Outcome {
-    /// Changes of the phone that came in (the library on screen has to be read again).
+    /// Changes of the phone came in (see [`Progress::now`]: also when the sync broke off later).
     pub changes: bool,
     /// The phone's library and songs stay as they were until the user says to go ahead.
     pub held: Option<Gone>,
     pub files: Report,
     /// Playlist edits that couldn't be made yet, and why.
     pub problems: Vec<String>,
+}
+
+/// How the last sync that got anywhere went, for later.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Last {
+    /// (unix ms)
+    pub at: i64,
+    pub came: Came,
+    pub files: Report,
+    pub held: Option<Gone>,
+    pub problems: Vec<String>,
+    /// Why it ended early.
+    pub broke: Option<String>,
+}
+
+/// A song that is gone from the music folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Missing {
+    pub title: String,
+    pub artist: String,
+    /// In the music folder.
+    pub path: String,
 }
 
 /// A phone that is paired.
@@ -90,6 +171,9 @@ pub struct Device {
     /// (unix ms)
     pub paired_at: i64,
     pub synced_at: Option<i64>,
+    /// Bytes it has for songs: free, or taken by them already.
+    pub room: Option<u64>,
+    pub last: Option<Last>,
 }
 
 pub struct Computer {
@@ -113,15 +197,13 @@ impl Computer {
         self.me.key()
     }
 
+    pub fn library(&self) -> &Library {
+        &self.lib
+    }
+
     /// The phones that are paired.
     pub fn devices(&self) -> anyhow::Result<Vec<Device>> {
-        let c = self.lib.reader()?;
-        let mut q = c.prepare("SELECT id, name, address, paired_at, synced_at FROM devices WHERE paired_at > 0 ORDER BY paired_at")?;
-        let row = |r: &rusqlite::Row| {
-            let address = r.get::<_, String>(2)?.parse().ok();
-            Ok(Device { id: r.get(0)?, name: r.get(1)?, address, paired_at: r.get(3)?, synced_at: r.get(4)? })
-        };
-        Ok(q.query_map([], row)?.collect::<Result<_, _>>()?)
+        devices(&self.lib)
     }
 
     fn set(&self, sql: &str, given: impl rusqlite::Params) -> anyhow::Result<()> {
@@ -147,11 +229,16 @@ impl Computer {
         self.set("UPDATE devices SET address = ?2 WHERE id = ?1 AND address != ?2", params![device, at.to_string()])
     }
 
+    pub(crate) fn has_room(&self, device: &str, room: Option<u64>) -> anyhow::Result<()> {
+        self.set("UPDATE devices SET room = ?2 WHERE id = ?1 AND room IS NOT ?2", params![device, room.map(|n| n as i64)])
+    }
+
     /// Connect to a phone at the first of these addresses where it is.
-    pub(crate) fn dial(&self, device: &str, at: &[SocketAddr]) -> anyhow::Result<(ToPhone, SocketAddr)> {
+    pub(crate) fn dial(&self, device: &str, at: &[SocketAddr], progress: &Progress) -> anyhow::Result<(ToPhone, SocketAddr)> {
         let key = device.parse()?;
         let mut why = anyhow::Error::from(Unreachable);
         for &at in at {
+            progress.go_on()?;
             match connect(at, &self.me, &key, &self.patience) {
                 Ok(s) => return Ok((s, at)),
                 // That something else answers says more than that nothing does.
@@ -163,19 +250,22 @@ impl Computer {
     }
 
     /// Sync with a phone at one of these addresses, or where it was last.
-    /// `go_ahead`: see [`Computer::sync`].
-    pub fn sync_at(&self, device: &str, at: &[SocketAddr], go_ahead: bool) -> anyhow::Result<Outcome> {
+    /// `agreed`: see [`Computer::sync`].
+    pub fn sync_at(&self, device: &str, at: &[SocketAddr], agreed: Option<usize>, progress: &Progress) -> anyhow::Result<Outcome> {
         let known = self.devices()?.into_iter().find(|d| d.id == device).ok_or_else(|| anyhow::anyhow!("that phone isn't paired"))?;
         let mut at = at.to_vec();
         at.extend(known.address.filter(|a| !at.contains(a)));
-        let (first, at) = self.dial(device, &at)?;
+        let (first, at) = self.dial(device, &at, progress)?;
+        progress.uses(first.socket());
         self.reached(device, at)?;
         let (first, key) = (Mutex::new(Some(first)), device.parse()?);
         let more = || match first.lock().unwrap_or_else(PoisonError::into_inner).take() {
             Some(s) => Ok(s),
-            None => connect(at, &self.me, &key, &self.patience).map_err(io::Error::other),
+            None => connect(at, &self.me, &key, &self.patience).inspect(|s| progress.uses(s.socket())).map_err(io::Error::other),
         };
-        self.sync(device, &more, go_ahead)
+        let result = self.sync(device, &more, agreed, progress);
+        progress.ended();
+        result
     }
 
     pub fn selection(&self, device: &str) -> anyhow::Result<Selection> {
@@ -192,10 +282,30 @@ impl Computer {
     }
 
     /// Sync with a phone. `connect` opens a connection to it: one, and a few more for the songs.
-    /// `go_ahead`: the user was asked about the songs that are gone, and said yes.
-    pub fn sync<S: Read + Write>(&self, device: &str, connect: &(dyn Fn() -> io::Result<S> + Sync), go_ahead: bool) -> anyhow::Result<Outcome> {
+    /// `agreed`: the user was asked about so many songs that are gone, and said the phone can
+    /// delete them too. (With more gone by now, they are asked again.)
+    pub fn sync<S: Read + Write>(
+        &self,
+        device: &str,
+        connect: &(dyn Fn() -> io::Result<S> + Sync),
+        agreed: Option<usize>,
+        progress: &Progress,
+    ) -> anyhow::Result<Outcome> {
         let mut link = Link::new(connect()?);
-        let result = self.talk(device, &mut link, connect, go_ahead);
+        let result = self.talk(device, &mut link, connect, agreed, progress).map_err(|e| {
+            if progress.is_stopped() {
+                Stopped.into()
+            } else if refused(&e) {
+                NotPaired::Refused.into()
+            } else {
+                e
+            }
+        });
+        if !matches!(&result, Err(e) if e.is::<Halted>())
+            && let Err(e) = self.note(device, &result, progress)
+        {
+            tracing::warn!("how the sync went could not be kept: {e:#}");
+        }
         if let Err(e) = &result
             && !e.is::<Halted>()
         {
@@ -204,37 +314,72 @@ impl Computer {
         result
     }
 
-    fn talk<S: Read + Write>(&self, device: &str, link: &mut Link<S>, connect: &(dyn Fn() -> io::Result<S> + Sync), go_ahead: bool) -> anyhow::Result<Outcome> {
+    /// Keep how it went. (Nothing, when it broke off before anything was done.)
+    fn note(&self, device: &str, result: &anyhow::Result<Outcome>, progress: &Progress) -> anyhow::Result<()> {
+        let now = progress.now();
+        let mut last = Last { at: now_ms(), came: now.came, ..Default::default() };
+        match result {
+            Ok(o) => (last.files, last.held, last.problems) = (o.files.clone(), o.held.clone(), o.problems.clone()),
+            Err(_) if now.stage < Stage::Library && !now.came.any() => return Ok(()),
+            Err(e) => {
+                last.files = Report { copied: now.songs, bytes: now.bytes, ..Default::default() };
+                last.broke = Some(format!("{e:#}"));
+            }
+        }
+        self.set("UPDATE devices SET last = ?2 WHERE id = ?1", params![device, serde_json::to_string(&last)?])
+    }
+
+    /// Would the next sync have to ask about songs that are gone?
+    pub fn held(&self, device: &str) -> anyhow::Result<Option<Gone>> {
         let c = self.lib.reader()?;
-        let told: Option<String> = c.query_row("SELECT told FROM devices WHERE id = ?1 AND paired_at > 0", [device], |r| r.get(0)).optional()?;
-        let told = told.ok_or_else(|| anyhow::anyhow!("that phone isn't paired"))?;
+        self.gone(&c, &told(&c, device)?)
+    }
+
+    /// The songs the phone knows of that are gone here.
+    pub fn missing(&self, device: &str) -> anyhow::Result<Vec<Missing>> {
+        let c = self.lib.reader()?;
+        let mut q = c.prepare(
+            "SELECT title, artist_display, path FROM tracks
+             WHERE missing_since IS NOT NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY path",
+        )?;
+        let told = Some(told(&c, device)?).filter(|t| !t.is_empty()).unwrap_or_else(|| "[]".into());
+        Ok(q.query_map([told], |r| Ok(Missing { title: r.get(0)?, artist: r.get(1)?, path: r.get(2)? }))?.collect::<Result<_, _>>()?)
+    }
+
+    fn talk<S: Read + Write>(&self, device: &str, link: &mut Link<S>, connect: &(dyn Fn() -> io::Result<S> + Sync), agreed: Option<usize>, progress: &Progress) -> anyhow::Result<Outcome> {
+        let c = self.lib.reader()?;
+        let told = told(&c, device)?;
         let hello = |kind| Message::Hello { protocol: PROTOCOL, computer: self.me.key().to_string(), device: device.to_string(), kind };
 
         let sent = now_ms();
         link.send(&hello(Kind::Sync))?;
         let (offset, database, has) = match link.recv()? {
-            Message::Welcome { protocol, device: d, now, database, library } => {
+            Message::Welcome { protocol, device: d, now, database, library, room } => {
                 anyhow::ensure!(protocol == PROTOCOL && d == device, "that isn't the phone that was paired");
                 // Halfway between asking and hearing is when it looked at its clock.
-                ((sent + now_ms()) / 2 - now, database, library)
+                let offset = (sent + now_ms()) / 2 - now;
+                self.has_room(device, room)?;
+                (offset, database, library)
             }
             m => return Err(unexpected(&m)),
         };
+        progress.stage(Stage::Changes);
         let before = last_applied(&c, device)?;
         link.send(&Message::Since { n: before, offset })?;
         let mut out = Outcome::default();
-        self.take_in(device, link, offset, &mut out)?;
+        self.take_in(device, link, offset, before, &mut out, progress)?;
         out.changes = last_applied(&c, device)? != before;
 
         anyhow::ensure!(database >= db::VERSION, "Vinile on the phone is older than on the computer: update it there to get the library");
         if let Some(gone) = self.gone(&c, &told)?
-            && !go_ahead
+            && agreed.is_none_or(|n| n < gone.songs)
         {
             link.send(&Message::Held)?;
             out.held = Some(gone);
             return Ok(out);
         }
 
+        progress.stage(Stage::Library);
         let (snapshot, hash) = self.snapshot(device)?;
         let (chosen, here) = {
             let s = Connection::open_with_flags(&snapshot.0, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -243,7 +388,7 @@ impl Computer {
         let (size, same) = (fs::metadata(&snapshot.0)?.len(), hash == has);
         link.send(&Message::Library { size, hash, same, chosen })?;
         if !same {
-            link.send_data(&mut File::open(&snapshot.0)?, size, &|| true)?;
+            link.send_data(&mut File::open(&snapshot.0)?, size, &|| true, &mut |_| Ok(progress.go_on()?))?;
         }
         drop(snapshot);
         match link.recv()? {
@@ -256,15 +401,16 @@ impl Computer {
             Ok(())
         })?;
 
+        progress.stage(Stage::Copying);
         out.files = std::thread::scope(|scope| {
-            self.serve(link, &mut |n| {
+            self.serve(link, progress, &mut |n| {
                 for _ in 0..n.min(8) {
                     scope.spawn(|| {
                         // Without it, the others do its part.
                         let help = || -> anyhow::Result<Report> {
                             let mut link = Link::new(connect()?);
                             link.send(&hello(Kind::Files))?;
-                            self.serve(&mut link, &mut |_| {})
+                            self.serve(&mut link, progress, &mut |_| {})
                         };
                         if let Err(e) = help() {
                             tracing::info!("a connection for songs ended early: {e:#}");
@@ -278,8 +424,8 @@ impl Computer {
         Ok(out)
     }
 
-    /// What was done on the phone.
-    fn take_in<S: Read + Write>(&self, device: &str, link: &mut Link<S>, offset: i64, out: &mut Outcome) -> anyhow::Result<()> {
+    /// What was done on the phone, after change number `had`.
+    fn take_in<S: Read + Write>(&self, device: &str, link: &mut Link<S>, offset: i64, mut had: i64, out: &mut Outcome, progress: &Progress) -> anyhow::Result<()> {
         let mut heads = HashMap::new();
         let problems = RefCell::new(Vec::new());
         let lists = Files { trash: &self.trash };
@@ -305,6 +451,8 @@ impl Computer {
                 Message::Changes { list, again, more } => {
                     (target.now, target.again) = (now_ms(), again);
                     let n = Target { heads: &heads, ..target }.apply(&list)?;
+                    progress.came(list.iter().filter(|c| (had + 1..=n).contains(&c.n)));
+                    had = n;
                     link.send(&Message::Took { n })?;
                     if !more {
                         break;
@@ -343,7 +491,7 @@ impl Computer {
         c.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF; BEGIN; DELETE FROM scrobbles; DELETE FROM device_waiting;")?;
         c.execute("DELETE FROM device_playlists WHERE device != ?1", [device])?;
         c.execute("DELETE FROM devices WHERE id != ?1", [device])?;
-        c.execute("UPDATE devices SET name = '', address = '', selection = '', told = '', paired_at = 0, synced_at = NULL", [])?;
+        c.execute("UPDATE devices SET name = '', address = '', selection = '', told = '', room = NULL, last = '', paired_at = 0, synced_at = NULL", [])?;
         // Without the pages that emptied: how many there are would make each file another one.
         c.execute_batch("COMMIT; VACUUM")?;
         c.close().map_err(|(_, e)| e)?;
@@ -358,10 +506,11 @@ impl Computer {
     }
 
     /// Hand out songs and pictures until the phone has them all.
-    fn serve<S: Read + Write>(&self, link: &mut Link<S>, more: &mut dyn FnMut(usize)) -> anyhow::Result<Report> {
+    fn serve<S: Read + Write>(&self, link: &mut Link<S>, progress: &Progress, more: &mut dyn FnMut(usize)) -> anyhow::Result<Report> {
         let c = self.lib.reader()?;
         let paths = self.lib.paths();
         loop {
+            progress.go_on()?;
             match link.recv()? {
                 Message::File { path, size, mtime_ns } => {
                     // Only songs of the library, and only as the phone's copy of it knows them.
@@ -369,13 +518,19 @@ impl Computer {
                     let is = |m: &fs::Metadata| (m.len() as i64, m.mtime() * 1_000_000_000 + m.mtime_nsec()) == (size, mtime_ns);
                     let abs = self.lib.root().join(&path);
                     let file = if known { File::open(&abs).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file() && is(&m))) } else { None };
+                    let mut song = progress.song(size.max(0) as u64);
                     match file {
                         None => link.send(&Message::No)?,
                         Some(mut f) => {
                             link.send(&Message::Data { size: size as u64 })?;
-                            link.send_data(&mut f, size as u64, &|| fs::metadata(&abs).is_ok_and(|m| is(&m)))?;
+                            let unchanged = || fs::metadata(&abs).is_ok_and(|m| is(&m));
+                            link.send_data(&mut f, size as u64, &unchanged, &mut |n| {
+                                song.sent(n);
+                                Ok(progress.go_on()?)
+                            })?;
                         }
                     }
+                    song.done();
                 }
                 Message::Pictures(names) => {
                     for name in names {
@@ -384,11 +539,12 @@ impl Computer {
                             None => link.send(&Message::No)?,
                             Some(bytes) => {
                                 link.send(&Message::Data { size: bytes.len() as u64 })?;
-                                link.send_data(&mut &bytes[..], bytes.len() as u64, &|| true)?;
+                                link.send_data(&mut &bytes[..], bytes.len() as u64, &|| true, &mut |_| Ok(()))?;
                             }
                         }
                     }
                 }
+                Message::Copying { songs, bytes } => progress.to_copy(songs, bytes),
                 Message::Connections(n) => more(n),
                 Message::Still => {}
                 Message::Done(report) => return Ok(report),
@@ -396,6 +552,25 @@ impl Computer {
             }
         }
     }
+}
+
+/// The phones that are paired with this library's computer.
+pub fn devices(lib: &Library) -> anyhow::Result<Vec<Device>> {
+    let c = lib.reader()?;
+        let mut q = c.prepare("SELECT id, name, address, paired_at, synced_at, room, last FROM devices WHERE paired_at > 0 ORDER BY paired_at")?;
+        let row = |r: &rusqlite::Row| {
+            let address = r.get::<_, String>(2)?.parse().ok();
+            let last = serde_json::from_str(&r.get::<_, String>(6)?).ok();
+            let room = r.get::<_, Option<i64>>(5)?.map(|n| n as u64);
+            Ok(Device { id: r.get(0)?, name: r.get(1)?, address, paired_at: r.get(3)?, synced_at: r.get(4)?, room, last })
+        };
+        Ok(q.query_map([], row)?.collect::<Result<_, _>>()?)
+}
+
+/// The tracks a phone that is paired was last told are here (JSON).
+fn told(c: &Connection, device: &str) -> anyhow::Result<String> {
+    let told = c.query_row("SELECT told FROM devices WHERE id = ?1 AND paired_at > 0", [device], |r| r.get(0)).optional()?;
+    told.ok_or_else(|| anyhow::anyhow!("that phone isn't paired"))
 }
 
 /// A file removed when it isn't needed any more.

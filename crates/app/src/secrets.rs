@@ -1,4 +1,5 @@
-//! Secrets (the Last.fm key, secret and session, the fanart.tv key) live in the system keyring
+//! Secrets (the Last.fm key, secret and session, the fanart.tv key, the key phones know this
+//! computer by) live in the system keyring
 //! (Secret Service, or the portal inside a sandbox), never in settings.json. Without a keyring
 //! they go to a private file (mode 600) next to the settings, and Settings says so.
 //!
@@ -95,20 +96,32 @@ pub fn move_old_entries() {
 pub struct Secrets {
     /// The fallback file (used only when the keyring is unavailable).
     file: PathBuf,
+    /// Never the keyring, whether or not it is there.
+    only_file: bool,
 }
 
 impl Secrets {
     pub fn new(config_dir: PathBuf) -> Secrets {
-        Secrets { file: config_dir.join("secrets.json") }
+        Secrets { file: config_dir.join("secrets.json"), only_file: false }
+    }
+
+    /// For a secret that belongs to this profile alone: the keyring is shared with the others.
+    pub fn in_file(config_dir: PathBuf) -> Secrets {
+        Secrets { only_file: true, ..Secrets::new(config_dir) }
+    }
+
+    fn keyring(&self) -> anyhow::Result<Keyring> {
+        anyhow::ensure!(!self.only_file, "this profile keeps them in its folder");
+        keyring()
     }
 
     /// Whether the system keyring answers.
     pub fn keyring_available(&self) -> bool {
-        keyring().is_ok()
+        self.keyring().is_ok()
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
-        if let Ok(k) = keyring()
+        if let Ok(k) = self.keyring()
             && let Some(v) = lookup(&k, name)
         {
             return Some(v);
@@ -123,7 +136,7 @@ impl Secrets {
     }
 
     pub fn set(&self, name: &str, value: &str) -> anyhow::Result<()> {
-        match keyring() {
+        match self.keyring() {
             Ok(k) => {
                 k.put(APP, name, value)?;
                 // An entry under the old name would only be read if this one went away.
@@ -145,7 +158,7 @@ impl Secrets {
     }
 
     pub fn delete(&self, name: &str) {
-        if let Ok(k) = keyring() {
+        if let Ok(k) = self.keyring() {
             // Under both names: a sign-out must not leave the old entry to be read back.
             let _ = k.remove(APP, name);
             let _ = k.remove(OLD_APP, name);

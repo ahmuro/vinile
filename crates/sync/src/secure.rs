@@ -202,6 +202,10 @@ where
     C: DerefMut<Target = ConnectionCommon<D>>,
     D: SideData,
 {
+    pub(crate) fn socket(&self) -> &TcpStream {
+        &self.0.sock
+    }
+
     /// Both prove who they are. (Not with rustls' own loop: someone who sends a byte now and
     /// then would keep that going for ever.)
     fn greet(mut self, patience: &Patience) -> anyhow::Result<Self> {
@@ -230,6 +234,12 @@ where
         sock.set_write_timeout(Some(patience.silence))?;
         Ok(self)
     }
+}
+
+/// The other device turned this one away. (It says so once the connection is open.)
+pub(crate) fn refused(e: &anyhow::Error) -> bool {
+    let io = e.downcast_ref::<io::Error>().and_then(|e| e.get_ref());
+    matches!(io.and_then(|e| e.downcast_ref()), Some(NotPaired::Refused))
 }
 
 /// An error in the words of this program.

@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use common::*;
 use vinile_sync::listen::Announcement;
 use vinile_sync::pair::{Invitation, Pairing};
+use vinile_sync::progress::{Came, Stage, Stopped};
 use vinile_sync::secure::{NotPaired, Unreachable};
-use vinile_sync::{Computer, Event, Identity, Listener, Patience, Selection};
+use vinile_sync::{Computer, Event, Identity, Listener, Patience, Progress, Selection};
 
 const LOCAL: &str = "127.0.0.1:0";
 
@@ -35,6 +36,8 @@ enum Trouble {
     Flip(i64),
     /// Songs are slow on all connections but the first: this long for each 16 KB.
     Slow(u64),
+    /// On all of them.
+    SlowAll(u64),
 }
 
 struct Net {
@@ -115,6 +118,7 @@ impl Net {
             match trouble {
                 Trouble::Cut(at) | Trouble::Gone(at) if after > at => keep = (at - before).clamp(0, n as i64) as usize,
                 Trouble::Flip(at) if (before..after).contains(&at) => buf[(at - before) as usize] ^= 1,
+                Trouble::SlowAll(ms) if n > 4_096 => std::thread::sleep(Duration::from_millis(ms)),
                 Trouble::Slow(ms) if !first && n > 4_096 => std::thread::sleep(Duration::from_millis(ms)),
                 Trouble::Stall(at) if after > at => {
                     while !self.over.load(Ordering::SeqCst) && *self.trouble.lock().unwrap() == trouble {
@@ -194,7 +198,7 @@ impl Two {
         let before = self.w.songs_on_computer();
         // (Only there: not where the phone was before.)
         self.w.lib.in_transaction(|tx| Ok(tx.execute("UPDATE devices SET address = ''", []).map(drop)?)).unwrap();
-        let out = self.computer.sync_at(&self.w.device, &[at], false);
+        let out = self.computer.sync_at(&self.w.device, &[at], None, &Progress::default());
         assert_eq!(self.w.songs_on_computer(), before);
         out
     }
@@ -238,7 +242,7 @@ fn a_code_is_scanned_and_the_songs_arrive() {
 
     // It is found again where it was.
     t.computer.select(&phone.id, &Selection { everything: true, ..Default::default() }).unwrap();
-    let out = t.computer.sync_at(&phone.id, &[], false).unwrap();
+    let out = t.computer.sync_at(&phone.id, &[], None, &Progress::default()).unwrap();
     assert_eq!(out.files.copied, 4);
     t.settle();
     t.w.assert_same();
@@ -248,6 +252,7 @@ fn a_code_is_scanned_and_the_songs_arrive() {
 
     // The phone asks for a sync by announcing another number.
     let before = t.door.announcement().unwrap();
+    let opened = before.want;
     t.door.want_sync();
     assert_eq!(t.door.announcement(), Some(Announcement { want: before.want + 1, ..before }));
 
@@ -257,8 +262,116 @@ fn a_code_is_scanned_and_the_songs_arrive() {
     w.restart();
     let t = Two::new(w);
     assert_eq!(t.w.phone.id(), phone.id);
+    assert!(t.door.announcement().unwrap().want > opened, "opening its app asks for one too");
     t.w.phone.record_play(&play(track(&t.w.p(), "a.wav"), 5)).unwrap();
     assert!(t.sync_ok().changes);
+}
+
+#[test]
+fn what_a_sync_did_is_told_and_kept() {
+    let t = with_songs(&["a.wav", "b.wav", "c.wav"]).paired();
+    let size = |s: &str| t.w.song(s).metadata().unwrap().len();
+    let all = size("a.wav") + size("b.wav") + size("c.wav");
+    let device = || t.computer.devices().unwrap().remove(0);
+    let free = 50_000_000_000;
+    t.w.free.store(free as i64, Ordering::SeqCst);
+    assert_eq!((device().last, device().room), (None, Some(1 << 40)), "the room was told when they were paired");
+    let sync = |agreed| {
+        let p = Progress::default();
+        let out = t.computer.sync_at(&t.w.device, &[t.at()], agreed, &p).unwrap();
+        t.settle();
+        (out, p.now())
+    };
+    let (_, now) = sync(None);
+    assert_eq!((now.stage, now.songs, now.of_songs, now.bytes, now.of_bytes), (Stage::Copying, 3, 3, all, all));
+    let chosen = t.computer.selection(&t.w.device).unwrap().size(&t.w.c()).unwrap();
+    assert_eq!(chosen, (3, all));
+
+    let (a, b) = (track(&t.w.p(), "a.wav"), track(&t.w.p(), "b.wav"));
+    let p = &t.w.phone;
+    p.record_play(&play(a, 5)).unwrap();
+    p.record_play(&play(b, 6)).unwrap();
+    p.set_like(a, true).unwrap();
+    p.create_playlist("Mine", &[a]).unwrap();
+    p.set_lyrics_offset(b, 200).unwrap();
+    let (_, now) = sync(None);
+    let came = Came { plays: 2, likes: 1, playlists: 1, others: 1 };
+    assert_eq!((now.came, now.of_songs), (came, 0));
+    let d = device();
+    assert_eq!(d.room, Some(free + all), "what the songs take is room for songs too");
+    let last = d.last.unwrap();
+    assert_eq!((last.came, last.files.copied, last.held, last.broke), (came, 0, None, None));
+    assert_eq!(sync(None).1.came, Came::default(), "each is counted once");
+
+    // Many songs go. The user says yes to what they were shown, not to more.
+    for i in 0..30 {
+        wav(&t.w.song(&format!("x/{i:02}.wav")), 100 + i);
+    }
+    t.w.scan();
+    sync(None);
+    let gone = |from: u32, to: u32| {
+        (from..to).for_each(|i| std::fs::remove_file(t.w.song(&format!("x/{i:02}.wav"))).unwrap());
+        t.w.scan();
+    };
+    gone(0, 22);
+    assert_eq!(t.computer.held(&t.w.device).unwrap().unwrap().songs, 22);
+    let missing = t.computer.missing(&t.w.device).unwrap();
+    assert_eq!((missing.len(), missing[21].path.as_str(), missing[21].title.as_str()), (22, "x/21.wav", "21"));
+    assert_eq!(sync(None).0.held.unwrap().songs, 22);
+    assert_eq!(device().last.unwrap().held.unwrap().songs, 22);
+    gone(22, 24);
+    assert_eq!(sync(Some(22)).0.held.unwrap().songs, 24, "asked again");
+    assert_eq!(t.w.songs_on_phone().len(), 33);
+    let (out, _) = sync(Some(24));
+    assert_eq!((out.held, out.files.removed, t.w.songs_on_phone().len()), (None, 24, 9));
+    assert!(t.computer.held(&t.w.device).unwrap().is_none() && t.computer.missing(&t.w.device).unwrap().is_empty());
+}
+
+#[test]
+fn a_sync_can_be_stopped() {
+    let names: Vec<String> = (0..20).map(|i| format!("{i:02}.wav")).collect();
+    let t = with_songs(&names.iter().map(String::as_str).collect::<Vec<_>>()).paired();
+    for s in &names {
+        let mut more = std::fs::read(t.w.song(s)).unwrap();
+        more.resize(400_000, 7);
+        std::fs::write(t.w.song(s), more).unwrap();
+    }
+    t.w.scan();
+    // While it copies, and while the network says nothing at all.
+    for (i, trouble) in [Trouble::SlowAll(8), Trouble::Stall(2_000_000)].into_iter().enumerate() {
+        let net = Between::new(t.at(), trouble);
+        let p = Progress::default();
+        let (out, took) = std::thread::scope(|s| {
+            let syncing = s.spawn(|| t.computer.sync_at(&t.w.device, &[net.at], None, &p));
+            let until = Instant::now() + Duration::from_secs(5);
+            while p.now().songs < 2 || (i == 1 && net.passed() < 2_000_000) {
+                assert!(Instant::now() < until, "{trouble:?}: {:?}", p.now());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let started = Instant::now();
+            p.stop();
+            (syncing.join().unwrap(), started.elapsed())
+        });
+        assert!(out.unwrap_err().is::<Stopped>(), "{trouble:?}");
+        assert!(took < Duration::from_millis(700), "{trouble:?}: {took:?}");
+        let now = p.now();
+        assert!(now.songs < 20 && now.bytes < now.of_bytes, "{now:?}");
+        let last = t.computer.devices().unwrap()[0].last.clone().unwrap();
+        assert!(last.broke.unwrap().contains("stopped") && last.files.copied == now.songs);
+        net.becomes(Trouble::None);
+        drop(net);
+        t.settle();
+        let events = t.take_events();
+        assert!(matches!(events.last(), Some(Event::Synced(Err(_)))), "{events:?}");
+        assert!((1..20).contains(&t.w.songs_on_phone().len()));
+    }
+    // Stopped before it began.
+    let p = Progress::default();
+    p.stop();
+    assert!(t.computer.sync_at(&t.w.device, &[t.at()], None, &p).unwrap_err().is::<Stopped>());
+    // It goes on from there.
+    let here = t.w.songs_on_phone().len();
+    assert_eq!(t.sync_ok().files.copied, 20 - here);
 }
 
 #[test]
@@ -293,7 +406,7 @@ fn strangers_hear_nothing() {
     let mut stranger = Computer::new(other.lib.clone(), Identity::new().unwrap(), "Desk", Box::new(|_| Ok(())), None);
     stranger.patience = quick();
     stranger.add_device(t.w.phone.id(), "x").unwrap();
-    let e = stranger.sync_at(t.w.phone.id(), &[t.at()], true).unwrap_err();
+    let e = stranger.sync_at(t.w.phone.id(), &[t.at()], Some(usize::MAX), &Progress::default()).unwrap_err();
     assert!(format!("{e:#}").contains("pair them again"), "{e:#}");
     // Another phone where this one was. The computer says nothing to it.
     let thief = with_songs(&["x.wav"]).paired();
@@ -385,7 +498,7 @@ fn a_phone_goes_to_another_computer() {
     let phone = second.pair(&mut p, t.at()).unwrap();
     second.select(&phone.id, &Selection { everything: true, ..Default::default() }).unwrap();
     assert!(format!("{:#}", t.sync(t.at()).unwrap_err()).contains("pair them again"));
-    let out = second.sync_at(&phone.id, &[], false).unwrap();
+    let out = second.sync_at(&phone.id, &[], None, &Progress::default()).unwrap();
     assert_eq!((count(&w.c(), "play_events"), out.files.copied), (1, 1), "a.wav was there already");
     assert_eq!(t.w.songs_on_phone().into_keys().collect::<Vec<_>>(), ["a.wav", "n.wav"]);
 }
@@ -478,8 +591,9 @@ fn a_bad_network_only_costs_time() {
     let whole = net.passed();
     drop(net);
     let mut all = Vec::new();
+    // Half of them at the end, where the songs go over three connections: most is the library.
     for i in 0..40 {
-        let at = whole * i / 40 + i;
+        let at = if i < 20 { whole * i / 20 + i } else { whole - whole / 10 * (40 - i) / 20 };
         all.extend([Trouble::Cut(at), Trouble::Gone(at), Trouble::Flip(at), Trouble::Stall(at)]);
     }
     let did = in_parts("a_bad_network_only_costs_time", 3, &all, |&trouble| {
@@ -504,7 +618,9 @@ fn a_bad_network_only_costs_time() {
         Some(format!("{}", out.is_ok()))
     });
     if !is_part() {
-        assert!(did.iter().filter(|d| *d == "false").count() > 80 && did.iter().any(|d| d == "true"), "{did:?}");
+        let lost = did.iter().filter(|d| *d == "false").count();
+        println!("{lost} of {} syncs broke off", did.len());
+        assert!(lost > 60 && lost + 5 < did.len(), "{lost} of {}", did.len());
     }
 }
 
@@ -534,7 +650,7 @@ fn a_closed_door() {
     let at = t.at();
     drop(t.door);
     std::thread::sleep(Duration::from_millis(50));
-    assert!(t.computer.sync_at(&t.w.device, &[at], false).unwrap_err().is::<Unreachable>());
+    assert!(t.computer.sync_at(&t.w.device, &[at], None, &Progress::default()).unwrap_err().is::<Unreachable>());
     // And the port is free again.
     drop(TcpListener::bind(at).unwrap());
 }
@@ -574,7 +690,7 @@ fn the_phone_is_found() {
     let phone = t.computer.pair(&mut p, s.at[0]).unwrap();
     announce(&t.door.announcement().unwrap());
     let s = wait(&|s| s.id == phone.id);
-    t.computer.sync_at(&phone.id, &s.at, false).unwrap();
+    t.computer.sync_at(&phone.id, &s.at, None, &Progress::default()).unwrap();
     t.door.want_sync();
     announce(&t.door.announcement().unwrap());
     let started = Instant::now();

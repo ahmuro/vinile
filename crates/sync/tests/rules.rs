@@ -9,7 +9,7 @@ use common::*;
 use vinile_library::edit::EditError;
 use vinile_library::mixes::ResumePoint;
 use vinile_sync::phone::Song;
-use vinile_sync::Selection;
+use vinile_sync::{Selection, computer};
 
 const ABC: [&str; 6] = ["a.wav", "b.wav", "c.wav", "d.wav", "e.wav", "f.wav"];
 
@@ -652,4 +652,42 @@ fn nothing_new_sends_nothing_however_much_the_computer_notes_for_itself() {
     w.computer(None).select(&w.device, &Selection { everything: true, albums: many, ..Default::default() }).unwrap();
     w.sync_ok();
     assert!(w.sent < 2_000 && small > 50_000, "{} bytes", w.sent);
+}
+
+#[test]
+fn what_there_is_to_choose_is_what_gets_copied() {
+    let w = World::with(&["One/Blue/a.wav", "One/Blue/b.wav", "Two/Red/c.wav"]);
+    let c = w.c();
+    let id = |p: &str| track(&c, p);
+    w.lib.create_playlist("Road", &[id("One/Blue/a.wav"), id("Two/Red/c.wav"), id("One/Blue/a.wav")]).unwrap();
+    w.lib.create_playlist("Empty", &[]).unwrap();
+    let size = |p: &str| w.song(p).metadata().unwrap().len();
+    let lists = computer::playlists(&c).unwrap();
+    let road = &lists[1];
+    assert_eq!((lists[0].name.as_str(), lists[0].songs, lists[0].bytes), ("Empty", 0, 0));
+    assert_eq!((road.name.as_str(), road.songs, road.bytes), ("Road", 2, size("One/Blue/a.wav") + size("Two/Red/c.wav")));
+    // (The made-up songs have no tags: one of an artist, and another on an album of theirs.)
+    let (a, c2) = (id("One/Blue/a.wav"), id("Two/Red/c.wav"));
+    w.lib
+        .in_transaction(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO artists(id, name, norm) VALUES (900, 'Ana', 'ana'), (901, 'Gone', 'gone');
+                 INSERT INTO albums(id, key, title, artist_id, artist_display) VALUES (900, 'k', 'Red', 900, 'Ana');
+                 INSERT INTO track_artists(track_id, artist_id, position) VALUES ({a}, 900, 0);
+                 UPDATE tracks SET album_id = 900 WHERE id = {c2};"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    // Each alone is as big as it says.
+    let sets = lists.iter().map(|l| (l, Selection { playlists: vec![l.key.clone()], ..Default::default() }));
+    let (artists, albums) = (computer::artists(&c).unwrap(), computer::albums(&c).unwrap());
+    let ana = artists.iter().find(|a| a.key == "ana").unwrap();
+    assert_eq!((ana.name.as_str(), ana.songs), ("Ana", 2));
+    assert!(!artists.iter().any(|a| a.key == "gone"), "nothing to copy of them");
+    assert!(albums.iter().any(|b| (b.key.as_str(), b.by.as_str(), b.songs) == ("k", "Ana", 1)));
+    let sets = sets.chain(artists.iter().map(|a| (a, Selection { artists: vec![a.key.clone()], ..Default::default() })));
+    for (choice, s) in sets.chain(albums.iter().map(|a| (a, Selection { albums: vec![a.key.clone()], ..Default::default() }))) {
+        assert_eq!(s.size(&c).unwrap(), (choice.songs, choice.bytes), "{choice:?}");
+    }
 }

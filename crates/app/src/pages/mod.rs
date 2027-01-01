@@ -12,6 +12,7 @@ mod search;
 pub mod settings;
 mod settings_analysis;
 mod settings_backup;
+pub(crate) mod settings_phone;
 mod tabbed;
 
 use std::rc::Rc;

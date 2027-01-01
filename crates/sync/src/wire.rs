@@ -46,18 +46,21 @@ pub enum Message {
     Bye,
 
     // The phone.
-    Welcome { protocol: u32, device: String, now: i64, database: i64, library: String },
+    /// `room`: bytes for songs, free or taken by them already.
+    Welcome { protocol: u32, device: String, now: i64, database: i64, library: String, room: Option<u64> },
     Playlist(Head),
     /// Up to `again` the computer had them before (it was restored from a backup since).
     Changes { list: Vec<Change>, again: i64, more: bool },
     Ready,
     File { path: String, size: i64, mtime_ns: i64 },
     Pictures(Vec<String>),
+    /// What it is going to ask for.
+    Copying { songs: usize, bytes: u64 },
     Connections(usize),
     /// Another connection is still busy.
     Still,
     /// Pairing: who the phone is.
-    Paired { protocol: u32, device: String, name: String },
+    Paired { protocol: u32, device: String, name: String, room: Option<u64> },
     Done(Report),
 
     // Either.
@@ -107,8 +110,8 @@ impl<S: Read + Write> Link<S> {
     }
 
     /// Send `size` bytes of `from`. What ends early is filled up, and marked as not whole.
-    /// `unchanged` is asked at the end.
-    pub fn send_data(&mut self, from: &mut dyn Read, size: u64, unchanged: &dyn Fn() -> bool) -> anyhow::Result<()> {
+    /// `unchanged` is asked at the end, `each` told of every block; its error ends the sending.
+    pub fn send_data(&mut self, from: &mut dyn Read, size: u64, unchanged: &dyn Fn() -> bool, each: &mut dyn FnMut(usize) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let mut hash = Xxh3::new();
         let mut buf = vec![0; BLOCK.min(size.max(1) as usize)];
         let (mut left, mut whole) = (size, true);
@@ -125,6 +128,7 @@ impl<S: Read + Write> Link<S> {
             hash.update(&buf[..n]);
             self.stream.write_all(&buf[..n])?;
             left -= n as u64;
+            each(n)?;
         }
         self.send(&Message::End { hash: format!("{:016x}", hash.digest()), whole: whole && unchanged() })
     }

@@ -33,7 +33,7 @@ How the code is organised and how the parts work together. For the reasons behin
 | `vinile-gpu` | A separate binary that runs EffNet and MAEST on the graphics card with burn (Vulkan). The networks are code; the weights are read from the downloaded models at start. | `main`, `effnet`, `maest`, `weights` |
 | `vinile-radio` | Pure logic over analysis results: the similarity index (mutual proximity against hubs), radio sessions, mix drawing under diversity rules, and flow ordering. | `index`, `radio`, `mix`, `rng` |
 | `vinile-online` | Network code only (blocking `ureq` on worker threads): LRCLIB, artist pictures (MusicBrainz, Deezer, Wikidata/Commons, fanart.tv), and the Last.fm, Libre.fm and ListenBrainz APIs. | `http`, `lrclib`, `images`, `lastfm`, `listenbrainz`, `scrobble` |
-| `vinile-sync` | Keeps a phone in step with the computer: both sides, what they say to each other, pairing, the encrypted connection, and finding the phone. No GTK and no Android; the app doesn't use it yet. See [Sync with a phone](#sync-with-a-phone). | `computer`, `phone`, `wire`, `change`, `apply`, `files`; `key`, `secure`, `pair`, `listen`, `find` |
+| `vinile-sync` | Keeps a phone in step with the computer: both sides, what they say to each other, pairing, the encrypted connection, and finding the phone. No GTK and no Android. See [Sync with a phone](#sync-with-a-phone). | `computer`, `phone`, `wire`, `change`, `apply`, `files`, `progress`; `key`, `secure`, `pair`, `listen`, `find` |
 | `vinile` (app) | The GTK application. | see [The app](#the-app) |
 
 ## Threads and messages
@@ -57,6 +57,8 @@ SQLite runs in WAL mode with one writer connection and any number of readers, so
 - It takes technical details from the codec, stores the embedded covers once per distinct image, and renders them into the artwork cache with their palette colours.
 - Later starts compare size, mtime and inode, and read again only what changed.
 - The watcher feeds the same code with small batches of changed paths. A file that is still being copied is retried with backoff.
+- A folder moved or deleted whole is one event about the folder, so the watcher looks up what is in it and what was (`Library::in_folder`). When the music folder itself goes, that is left to a scan.
+- A scan and the watcher can run at the same time. Files are read outside the writer's lock, so what a path's row is gets looked up again when it is written.
 
 **Identity** (`identity`):
 - `audio_id` hashes samples of the file's audio region only (after the ID3v2 tag or FLAC metadata, before trailers, or the MP4 `mdat` box), plus the exact duration.
@@ -97,6 +99,7 @@ SQLite runs in WAL mode with one writer connection and any number of readers, so
 | V10 | `duplicate_dismissals` |
 | V11 | the play index also covers `started_at` and `counted`, so play counts come from the index alone |
 | V12 | `state_changes` (when each like, "not this mood", lyrics timing and Continue playing point last changed, removals included), a `uid` for each playlist that stays through renames, and the paired phones: `devices` (by their public key: what to copy, the last of its changes that is in, which songs it was told of), `device_playlists` (what a phone calls a playlist) and `device_waiting` (changes to songs that aren't here yet) |
+| V13 | `devices`: the room a phone has for songs, and how its last sync went, to show while it isn't there |
 
 Play counts, skips and "last played" are always derived from `play_events`. A play is `counted` under the Last.fm rule (a track of at least 30 s, heard for half its length or 4 minutes). It is `skipped` when Next was pressed before 30 s or 20 % of the track, whichever comes first.
 
@@ -176,7 +179,7 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 
 ## Sync with a phone
 
-`crates/sync`, in progress: all of it is there and tested between a simulated computer and phone. The settings page and the phone's app are not.
+`crates/sync` has both sides; the desktop app uses it in Settings → Phone (`phone`, `pages/settings_phone`). The app for Android isn't there yet: so far all of it has been tried with a pretend phone.
 
 **The computer does all the merging.** The phone writes down what is done on it (`change`), sends that list, and gets back a whole library that already includes it. One sync, in order:
 1. They compare versions and clocks. The phone sends the changes the computer hasn't had, which are numbered.
@@ -193,7 +196,7 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 - Playlist edits are made in the `.m3u8` as it is at that moment, through `edit`. An edit names songs and their neighbours rather than positions, and says how many copies of a song there should be afterwards, so making it twice changes nothing. A playlist deleted on one side and edited on the other stays.
 - Tracks are found again as in a backup (`matching`). A playlist goes by its `uid`; a computer that doesn't know it (a restored library) goes by its file, then by its title.
 
-**Files:** the computer decides. A song that something on the phone deleted is only shown as missing there. When more than 20 songs are gone at once, or the music folder is missing or empty, the phone's library and songs stay as they are until the user says so: a folder that isn't mounted looks the same as one that was emptied.
+**Files:** the computer decides. A song that something on the phone deleted is only shown as missing there. When more than 20 songs are gone at once, or the music folder is missing or empty, the phone's library and songs stay as they are until the user says so: a folder that isn't mounted looks the same as one that was emptied. Their yes is for the number they were shown (`agreed`): if more are gone by then, it asks again.
 
 **Who talks to whom:**
 - Each device has a pair of Ed25519 keys it made itself (`key`). The public one is its id. The phone keeps its secret one in `phone.db`.
@@ -201,7 +204,14 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 - **Pairing** (`pair`): the computer shows a QR code, good for 5 minutes and for one phone. In it are the computer's public key and a key pair made for this once, which the phone uses until it has told its own over that connection. So both know who they talk to from the first byte, and a code that was used is worthless. The computer notes the phone first, so a phone that says it is paired is.
 - **Unpairing:** the computer tells the phone if it can. The library and the songs stay on the phone. Paired again, they go on where they were.
 - **Finding the phone** (`find`): it announces `_vinile._tcp` (mDNS) with its id and a number that changes each time it wants to sync. Anyone can claim anything there, so it only says where to knock. The last address is remembered, and one can be typed in.
+- That number starts at the time the phone's app was opened, so it is never one the computer has already answered.
 - Silence of a minute ends a connection. Who waits for another connection says so now and then.
+
+**In the desktop app** (`phone`):
+- One phone at a time; the database could hold more. The computer's secret key is in the keyring as `phone-key` (for a `--data-dir` profile, in its `secrets.json`). Lose it, and the phone has to be paired again.
+- A sync runs on a thread of its own, and `Progress` is what the page shows of it and how it is stopped. A stopped or broken sync keeps what arrived.
+- The first sync is always started by hand: it can take long, and the user first chooses what it copies. After that the phone can ask for one (unless **Sync by itself** is off). One that fails is tried again after 5, 30 and 120 s, without a word unless the user started it.
+- The network is only searched while a phone is paired or a code is shown, and never in check runs.
 
 **Known limit:** if the computer crashes in the instant between writing a playlist the phone made and noting that it did, and that playlist is edited or renamed there before the next sync, the phone's version comes in again: a song taken out returns, or there is a second copy. Nothing is lost.
 

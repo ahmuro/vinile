@@ -45,6 +45,18 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
     }
 }
 
+/// The songs and playlists in a folder and those below it.
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(folder)
+        .follow_links(true)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file() && kind_of(e.path()).is_some())
+        .map(|e| e.into_path())
+        .collect()
+}
+
 /// Hidden files, our own temp files, and partial downloads/sync temporaries.
 pub fn is_ignored_name(name: &str) -> bool {
     name.starts_with('.')
@@ -140,15 +152,31 @@ impl Library {
     }
 
     /// Walk the whole library and apply every difference.
+    /// A folder that was moved or deleted whole, in place of what was in it: its songs and
+    /// playlists, those that are there now and those that were. (Of a file that isn't ours,
+    /// nothing.)
+    pub(crate) fn in_folder(&self, folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+        // (With the music folder itself gone, its drive is likely gone with it. That is for a
+        // scan to say, not for an event.)
+        let Some(rel) = self.rel(folder).filter(|r| !r.is_empty() && self.root.is_dir()) else { return Ok(Vec::new()) };
+        if folder.symlink_metadata().is_ok_and(|m| m.is_file()) || rel.split('/').any(|part| part.starts_with('.')) {
+            return Ok(Vec::new());
+        }
+        let mut paths = files_in(folder);
+        let conn = self.writer();
+        // ('0' comes right after '/'.)
+        let mut q = conn.prepare(
+            "SELECT path FROM tracks WHERE path > ?1 || '/' AND path < ?1 || '0' AND missing_since IS NULL
+             UNION ALL SELECT path FROM playlists WHERE path > ?1 || '/' AND path < ?1 || '0'",
+        )?;
+        let known: Vec<String> = q.query_map([&rel], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let here: HashSet<PathBuf> = paths.iter().cloned().collect();
+        paths.extend(known.iter().map(|r| self.abs(r)).filter(|p| !here.contains(p)));
+        Ok(paths)
+    }
+
     pub(crate) fn reconcile_all(&self, force: bool) -> anyhow::Result<Report> {
-        let mut paths: Vec<PathBuf> = walkdir::WalkDir::new(&self.root)
-            .follow_links(true)
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file() && kind_of(e.path()).is_some())
-            .map(|e| e.into_path())
-            .collect();
+        let mut paths = files_in(&self.root);
         // Everything the DB knows about, so vanished files are noticed too.
         {
             let conn = self.writer();
@@ -296,8 +324,8 @@ impl Library {
         for rel in &audio_gone {
             if let Some(&(id, _, _, _, missing)) = known.get(rel) {
                 gone_ids.insert(rel.clone(), id);
-                if !missing {
-                    tx.execute("UPDATE tracks SET missing_since = ?1 WHERE id = ?2", params![now, id])?;
+                // (Not one that got another path since it was looked up.)
+                if !missing && tx.execute("UPDATE tracks SET missing_since = ?1 WHERE id = ?2 AND path = ?3", params![now, id, rel])? > 0 {
                     report.missing.push(id);
                 }
             }
@@ -313,7 +341,11 @@ impl Library {
             }
         }
         for s in &scanned {
-            let existing = known.get(&s.rel).map(|k| (k.0, k.4));
+            // (As it is now: a scan and the watcher can both have found this file new.)
+            let existing: Option<(i64, bool)> = tx
+                .prepare_cached("SELECT id, missing_since IS NOT NULL FROM tracks WHERE path = ?1")?
+                .query_row([&s.rel], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
             let id = match existing {
                 Some((id, was_missing)) => {
                     write_track(&tx, &mut ctx, Some(id), s, now)?;

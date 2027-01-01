@@ -580,6 +580,7 @@ button.sn-swatch:checked { box-shadow: 0 0 0 2px var(--sn-bg), 0 0 0 4px var(--s
 .sn-irank { min-width: 18px; color: var(--sn-text-3); font-feature-settings: "tnum"; }
 .sn-meter-name { color: var(--sn-text-2); }
 .sn-meter-value { font-size: 12px; color: var(--sn-text-2); font-feature-settings: "tnum"; }
+.sn-warn { color: #e0a84f; }
 levelbar.sn-meter > trough { min-height: 6px; border-radius: 3px; background: rgba(255,255,255,0.08); padding: 0; border: none; box-shadow: none; }
 levelbar.sn-meter > trough > block { min-height: 6px; border-radius: 3px; border: none; box-shadow: none; }
 levelbar.sn-meter > trough > block.filled { background: var(--sn-accent); }
@@ -617,6 +618,14 @@ button.sn-recap-btn:disabled { opacity: 0.45; }
 .sn-pick { margin: 6px 18px 18px 18px; }
 .sn-pick-title { font-weight: 600; font-size: 15px; color: var(--sn-text); }
 .sn-pick-note { font-size: 12px; color: var(--sn-text-2); margin-top: 6px; }
+
+/* Playlists, artists and albums for the phone. */
+listview.sn-choose { background: transparent; }
+listview.sn-choose > row { padding: 6px 4px; border-radius: 6px; }
+listview.sn-choose > row:hover { background: var(--sn-hover); }
+listview.sn-choose checkbutton { padding: 4px 6px; border-spacing: 12px; }
+listview.sn-choose check:checked { background: var(--sn-accent); color: #0b0b0c; }
+.sn-choose-foot { padding: 10px 18px 14px 18px; }
 
 /* ---------- sidebar ---------- */
 /* Sort / New next to PLAYLISTS: small and in the section label's grey. */

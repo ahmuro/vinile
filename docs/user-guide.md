@@ -269,6 +269,7 @@ Insights only reads; it never changes your files.
 ## Files that change: renames and new versions
 
 - **Renamed or moved files** keep their history. With **Keep playlists working when files are renamed** on (Settings → Library, the default), playlists that name the old path are rewritten to the new one, and a note says which.
+- Whole folders can be renamed, moved or deleted too; Vinile follows within a couple of seconds.
 - **Deleted files** are kept as *missing* with their history, so putting the file back restores everything.
 - **New versions** (an old MP3 replaced by a FLAC): the track carries on with the new file and keeps its plays, like, lyrics timing, playlist places, Continue playing and queue place. Analysis runs again for the new audio.
   - **Sure match** (same MusicBrainz recording, or same artist, title, album and track number, durations within 3 s): done on its own, with a note and **Undo**. It works whether you delete the old file first or copy the new one first, even days apart.
@@ -358,6 +359,11 @@ Once you scroll down, a bar keeps the tabs at the top.
   - **Keep playlists working when files are renamed** and **Keep likes as a playlist**.
 - **Analysis:** Analyse my music, progress, background threads, Use the graphics card, Finer similarity (MAEST), the models and their licence, files that couldn't be analysed, Analyse everything again, and Radio → Advanced.
 - **Online:** artist pictures (with Look again), fanart.tv key, lyrics, scrobbling (Send plays, Show what is playing, Leave out romanizations), each service's sign-in, and history import.
+- **Phone:** pairs Vinile with Vinile for Android, which isn't out yet, over your own network.
+  - **Pair a phone…** shows a code to scan with the phone.
+  - **Music on the phone:** the whole library, or your liked songs and the playlists, artists and albums you choose, with the room they take. What you leave out is deleted from the phone, never from this computer.
+  - **Sync now**, and **Sync by itself** when the phone asks. What you play, like and change on the phone comes back.
+  - When more than 20 songs are gone from your music folder at once, it asks before deleting them on the phone.
 - **Backup:** described [above](#backups).
 
 ## Your files and your privacy

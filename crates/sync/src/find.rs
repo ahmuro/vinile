@@ -34,6 +34,9 @@ impl Finder {
     /// Only on one interface (for tests: this computer itself).
     pub fn start_on(only: Option<IpAddr>, tell: impl Fn(Seen) + Send + 'static) -> anyhow::Result<Finder> {
         let daemon = ServiceDaemon::new()?;
+        // (How often it looks whether the computer has another address. Its own is every 5 s, for
+        // as long as Vinile runs.)
+        daemon.set_ip_check_interval(30)?;
         if let Some(ip) = only {
             daemon.disable_interface(IfKind::All)?;
             daemon.enable_interface(ip)?;

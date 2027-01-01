@@ -1,6 +1,6 @@
 //! Settings: General (rows, columns, Discovery, shortcuts, which version this is), Playback (device, bit-perfect,
 //! ReplayGain, Autoplay), Library (folder, scan, ignore patterns, playlists), Analysis
-//! (`settings_analysis`), Online, and Backup (`settings_backup`).
+//! (`settings_analysis`), Online, Phone (`settings_phone`), and Backup (`settings_backup`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -27,8 +27,8 @@ pub fn build(app: &Rc<App>) -> Page {
             route: Route::Settings,
             title: "Settings",
             meta: "Vinile never changes your music files; only playlists are written in the music folder.",
-            tabs: &["General", "Playback", "Library", "Analysis", "Online", "Backup"],
-            current: TAB.with(Cell::get).min(5),
+            tabs: &["General", "Playback", "Library", "Analysis", "Online", "Phone", "Backup"],
+            current: TAB.with(Cell::get).min(6),
         },
         |i| TAB.with(|t| t.set(i)),
         |app, _, i| match i {
@@ -36,7 +36,8 @@ pub fn build(app: &Rc<App>) -> Page {
             2 => library(app),
             3 => crate::pages::settings_analysis::analysis(app),
             4 => online(app),
-            5 => crate::pages::settings_backup::backup_tab(app),
+            PHONE => crate::pages::settings_phone::phone_tab(app),
+            6 => crate::pages::settings_backup::backup_tab(app),
             _ => general(app),
         },
     )
@@ -830,7 +831,7 @@ fn service_group(app: &Rc<App>, st: &ScrobbleState, service: Service) -> adw::Pr
     g
 }
 
-/// Open Settings on this tab next time (0 General … 4 Online, 5 Backup).
+/// Open Settings on this tab next time (0 General … 4 Online, 5 Phone, 6 Backup).
 pub fn set_tab(i: usize) {
     TAB.with(|t| t.set(i));
 }
@@ -838,7 +839,26 @@ pub fn set_tab(i: usize) {
 /// The online state changed (a sign-in, import progress) or a backup was made: redraw the
 /// Online or Backup tab when it is showing.
 pub fn settings_changed(app: &Rc<App>) {
-    if matches!(TAB.with(Cell::get), 4 | 5) && app.route() == Route::Settings {
+    if matches!(TAB.with(Cell::get), 4 | 6) && app.route() == Route::Settings {
+        app.refresh();
+    }
+}
+
+const PHONE: usize = 5;
+
+/// The Phone tab is showing.
+pub fn phone_shown(app: &App) -> bool {
+    TAB.with(Cell::get) == PHONE && app.route() == Route::Settings
+}
+
+pub fn show_phone(app: &Rc<App>) {
+    set_tab(PHONE);
+    if app.route() == Route::Settings { app.refresh() } else { app.go(Route::Settings) }
+}
+
+/// Something about the paired phone changed: redraw its tab if showing.
+pub fn phone_changed(app: &Rc<App>) {
+    if phone_shown(app) {
         app.refresh();
     }
 }

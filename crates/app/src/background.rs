@@ -12,6 +12,18 @@ pub fn run<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 
     });
 }
 
+/// The same for what can take minutes, on a thread of its own: those of [`run`] are few.
+pub fn run_long<T: Send + 'static>(name: &str, work: impl FnOnce() -> anyhow::Result<T> + Send + 'static, done: impl FnOnce(anyhow::Result<T>) + 'static) {
+    let (tx, rx) = async_channel::bounded(1);
+    let started = std::thread::Builder::new().name(name.into()).spawn(move || drop(tx.send_blocking(vinile_library::contained(work))));
+    glib::spawn_future_local(async move {
+        done(match started {
+            Ok(_) => rx.recv().await.unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong inside Vinile"))),
+            Err(e) => Err(e.into()),
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27,13 +39,15 @@ mod tests {
             for (i, w) in works.into_iter().enumerate() {
                 let g = got.clone();
                 run(w, move |r| g.borrow_mut().push((i, r.ok())));
+                let g = got.clone();
+                run_long("check", w, move |r| g.borrow_mut().push((i + 3, r.ok())));
             }
-            while got.borrow().len() < 3 {
+            while got.borrow().len() < 6 {
                 ctx.iteration(true);
             }
         })
         .unwrap();
         got.borrow_mut().sort();
-        assert_eq!(*got.borrow(), [(0, Some(3)), (1, None), (2, None)]);
+        assert_eq!(*got.borrow(), [(0, Some(3)), (1, None), (2, None), (3, Some(3)), (4, None), (5, None)]);
     }
 }

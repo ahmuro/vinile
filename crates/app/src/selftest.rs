@@ -34,6 +34,18 @@ pub fn run(app: &Rc<App>) -> bool {
         ok &= cond;
     };
     offline_checks(app, &mut check);
+    // Only these, while working on them.
+    match std::env::var("SELFTEST_ONLY").as_deref() {
+        Ok("phone") => {
+            phone_checks(app, &mut check);
+            return ok;
+        }
+        Ok("phone-network") => {
+            phone_network_checks(app, &mut check);
+            return ok;
+        }
+        _ => {}
+    }
     // The icons are built into the program, not read from the source folder.
     if let Some(display) = gtk::gdk::Display::default() {
         let theme = gtk::IconTheme::for_display(&display);
@@ -354,6 +366,7 @@ pub fn run(app: &Rc<App>) -> bool {
     check("delete: file removed", removed && !path.exists(), path.display().to_string());
     check("delete: gone from the store", !app.store().playlist_ix.contains_key(&pid), String::new());
     check("delete: page fell back to Home", app.route() == Route::Home, format!("{:?}", app.route()));
+    phone_checks(app, &mut check);
     ok
 }
 
@@ -2013,7 +2026,7 @@ pub fn play_checks(app: &Rc<App>) -> bool {
                 let all = tabs_in(&win);
                 check(
                     "settings: scrolled down, a bar keeps the title and the tabs (the window drags from it)",
-                    rev.reveals_child() && rev.can_target() && row.is_mapped() && in_bar.len() == 6 && on(&in_bar).as_deref() == Some("Online"),
+                    rev.reveals_child() && rev.can_target() && row.is_mapped() && in_bar.len() == 7 && on(&in_bar).as_deref() == Some("Online"),
                     format!("shown {} tabs {} on {:?}", rev.reveals_child(), in_bar.len(), on(&in_bar)),
                 );
                 shot("settings-bar");
@@ -2757,4 +2770,339 @@ fn theme_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
     app.apply_theme();
     app.player().send(Command::Stop);
     wait_for(3000, || app.player().play_state() == PlayState::Stopped);
+}
+
+/// Settings → Phone with the pretend phone of `vinile-sync`'s examples, found on the network as a
+/// real one is. Only when asked for (`SELFTEST_ONLY=phone-network`): check runs stay off the
+/// network. It prints the code for the phone to be given, and then when to do something there and
+/// ask for a sync.
+fn phone_network_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
+    use adw::prelude::*;
+    let on_page = |name: &str| app.page_root().and_then(|p| named(&p, name));
+    let last = || app.phone.view().and_then(|v| v.phone).and_then(|p| p.last);
+    app.phone.look.set(true);
+    crate::pages::set_tab(5);
+    app.go(Route::Settings);
+    wait_for(5000, || on_page("phone-pair").is_some());
+    if let Some(row) = on_page("phone-pair") {
+        row.emit_by_name::<()>("activated", &[]);
+    }
+    wait_for(8000, || app.phone.code().is_some());
+    println!("phone: pair {}", app.phone.code().map(|c| c.text()).unwrap_or_default());
+    let paired = wait_for(30_000, || app.window.visible_dialog().is_none() && on_page("phone-sync").is_some());
+    check("phone: found on the network with the code, and paired", paired, format!("{:?}", app.phone.view().and_then(|v| v.phone)));
+    if !paired {
+        return;
+    }
+    if let Some(b) = on_page("phone-sync").and_downcast::<gtk::Button>() {
+        b.emit_clicked();
+    }
+    let all = app.store().tracks.len();
+    let copied = wait_for(30_000, || app.phone.syncing().is_none() && last().is_some_and(|l| l.files.copied == all));
+    check("phone: every song copied", copied, format!("{all} here, {:?}, {:?}", last(), app.phone.trouble()));
+    println!("phone: now you");
+    let came = wait_for(30_000, || app.phone.syncing().is_none() && last().is_some_and(|l| l.came.any()));
+    check("phone: it asked through the network, and what was done there came back", came, format!("{:?}, {:?}", last(), app.phone.trouble()));
+}
+
+/// A slow connection to `to`, as on a weak Wi-Fi: some 15 MB/s for each thing copied at once.
+fn slow_road(to: std::net::SocketAddr) -> std::io::Result<std::net::SocketAddr> {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    let door = TcpListener::bind("127.0.0.1:0")?;
+    let at = door.local_addr()?;
+    let carry = |mut from: TcpStream, mut into: TcpStream| {
+        std::thread::spawn(move || {
+            let mut b = vec![0; 64 * 1024];
+            while let Ok(n @ 1..) = from.read(&mut b) {
+                if into.write_all(&b[..n]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let _ = (from.shutdown(Shutdown::Both), into.shutdown(Shutdown::Both));
+        });
+    };
+    std::thread::spawn(move || {
+        for a in door.incoming().flatten() {
+            let Ok(b) = TcpStream::connect(to) else { continue };
+            if let (Ok(a2), Ok(b2)) = (a.try_clone(), b.try_clone()) {
+                carry(a, b);
+                carry(b2, a2);
+            }
+        }
+    });
+    Ok(at)
+}
+
+/// Settings → Phone with a pretend phone in this program: paired with the code, synced by hand
+/// and because the phone asks, less music chosen, many songs gone, and unpaired. It makes some
+/// songs (copies of one that is there) in the scratch music folder, and removes them again.
+fn phone_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
+    use adw::prelude::*;
+    use std::sync::Arc;
+    use vinile_sync::find::Seen;
+    use vinile_sync::phone::Song;
+    use vinile_sync::{Listener, Patience, Phone, PhoneOptions};
+
+    let shot = |name: &str| {
+        if let Ok(dir) = std::env::var("PLAYCHECK_SHOTS") {
+            pump(500);
+            let _ = crate::screenshot(&app.window, &std::path::Path::new(&dir).join(format!("{name}.png")), app.window.visible_dialog().is_some());
+        }
+    };
+    let on_page = |name: &str| app.page_root().and_then(|p| named(&p, name));
+    let in_dialog = |name: &str| app.window.visible_dialog().and_then(|d| named(d.upcast_ref(), name));
+    let text = |name: &str| on_page(name).map(|w| crate::a11y::text_of(&w)).unwrap_or_default();
+    let press = |w: Option<gtk::Widget>| match w {
+        Some(w) if w.is::<gtk::Button>() => w.downcast_ref::<gtk::Button>().unwrap().emit_clicked(),
+        Some(w) => w.emit_by_name::<()>("activated", &[]),
+        None => {}
+    };
+    let answer = |button: &str| {
+        let is = |b: &gtk::Widget| b.is::<gtk::Button>() && crate::a11y::text_of(b) == button;
+        let find = || app.window.visible_dialog().and_then(|d| on_screen(d.upcast_ref(), &is).into_iter().next());
+        wait_for(3000, || find().is_some());
+        press(find());
+        wait_for(3000, || app.window.visible_dialog().is_none())
+    };
+    let idle = || app.phone.syncing().is_none();
+    let synced = || wait_for(30_000, idle) && { pump(300); true };
+    let last = || app.phone.view().and_then(|v| v.phone).and_then(|p| p.last);
+
+    // A song of its own, and 25 copies that will go.
+    let Some(song) = app.store().tracks.iter().map(|t| app.lib.root().join(&t.rel)).filter(|p| p.is_file()).min_by_key(|p| p.metadata().map_or(u64::MAX, |m| m.len())) else { return };
+    let ext = song.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = app.lib.root().join("Zz pretend phone");
+    let _ = std::fs::create_dir_all(&dir);
+    for i in 0..25 {
+        let _ = std::fs::copy(&song, dir.join(format!("copy {i:02}.{ext}")));
+    }
+    let copies = |app: &App| app.store().tracks.iter().filter(|t| t.rel.starts_with("Zz pretend phone/")).count();
+    wait_for(20_000, || copies(app) == 25);
+    let all = app.store().tracks.len();
+    let own = app.lib.paths().data.join("pretend-phone");
+    let _ = std::fs::create_dir_all(own.join("Music"));
+    let mut o = PhoneOptions::new(&own.join("data"), &own.join("Music"));
+    o.name = "Pretend & co".into();
+    let (phone, door) = match Phone::open(o).map(Arc::new).and_then(|p| Ok((p.clone(), Listener::open(p, "127.0.0.1:0".parse()?, Patience::default(), |_| {})?))) {
+        Ok(x) => x,
+        Err(e) => return check("phone: a pretend one", false, format!("{e:#}")),
+    };
+    let here = || {
+        let all = phone.library().and_then(|lib| lib.reader().ok()).and_then(|c| {
+            let ids: Vec<i64> = c.prepare("SELECT id FROM tracks WHERE missing_since IS NULL").ok()?.query_map([], |r| r.get(0)).ok()?.flatten().collect();
+            Some(ids.into_iter().filter(|t| matches!(phone.song(*t), Ok(Song::Here(_)))).collect::<Vec<i64>>())
+        });
+        all.unwrap_or_default()
+    };
+    let announce = || {
+        if let Some(a) = door.announcement() {
+            crate::phone::seen(app, Seen { id: a.id, at: vec![door.address()], want: a.want });
+        }
+    };
+
+    crate::pages::set_tab(5);
+    app.go(Route::Settings);
+    check("phone: none paired at first, and the page offers it", wait_for(5000, || on_page("phone-pair").is_some()), format!("{copies} copies", copies = copies(app)));
+    press(on_page("phone-pair"));
+    let code = wait_for(8000, || in_dialog("phone-code").is_some_and(|w| w.is_mapped()));
+    pump(300);
+    check("phone: a code to scan", code && app.phone.code().is_some(), format!("{code}"));
+    shot("phone-code");
+    // The one without a phone that looked for it: typed in, with nobody there.
+    let wait_text = || in_dialog("phone-wait").map(|w| crate::a11y::text_of(&w)).unwrap_or_default();
+    let waits = wait_text();
+    crate::phone::code_at(app, "127.0.0.1:9".parse().unwrap());
+    wait_for(5000, || wait_text().contains("wasn't found"));
+    check("phone: the code says how long it works, and that no phone is there", waits.contains("4 more minutes") && wait_text().contains("wasn't found"), format!("{waits:?}, then {:?}", wait_text()));
+    if let Some(i) = app.phone.code() {
+        door.pair(i);
+    }
+    announce();
+    let closed = wait_for(8000, || app.window.visible_dialog().is_none());
+    wait_for(5000, || on_page("phone-sync").is_some());
+    let v = app.phone.view().unwrap_or_default();
+    check(
+        "phone: scanned and paired, the whole library chosen, nothing copied yet",
+        closed && v.phone.as_ref().is_some_and(|p| p.name == "Pretend & co" && p.last.is_none()) && v.chosen.everything && v.size.0 == all && phone.computer().ok().flatten().is_some() && here().is_empty(),
+        format!("closed {closed}, {v:?}"),
+    );
+    let key = app.settings_path.with_file_name("secrets.json");
+    let private = std::fs::metadata(&key).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777 == 0o600);
+    check("phone: a check's key stays in its own folder", private, format!("{}", key.display()));
+    // The first sync is the user's to start.
+    announce();
+    pump(300);
+    check("phone: the first sync isn't started by the phone", idle() && last().is_none(), format!("{:?}", last()));
+    shot("phone-paired");
+    // Over a slow connection, to see it under way and stop it.
+    let Ok(road) = slow_road(door.address()) else { return check("phone: a slow connection", false, String::new()) };
+    if let Some(a) = door.announcement() {
+        crate::phone::seen(app, Seen { id: a.id, at: vec![road], want: a.want });
+    }
+    press(on_page("phone-sync"));
+    let moving = wait_for(10_000, || here().len() > 2 && text("phone-progress").contains(" of "));
+    pump(300);
+    let (progress, button) = (text("phone-progress"), text("phone-sync"));
+    shot("phone-copying");
+    check(
+        "phone: how far it is, while it copies",
+        moving && progress.contains(&format!("of {all}")) && button == "Stop" && on_page("phone-last").is_none_or(|_| last().is_none()),
+        format!("moving {moving}, {progress:?}, button {button:?}"),
+    );
+    press(on_page("phone-sync"));
+    let done = wait_for(3000, idle);
+    pump(300);
+    let some = here().len();
+    check(
+        "phone: stopped halfway, what arrived stays, and that is no failure",
+        done && some > 2 && some < all && app.phone.trouble().is_none() && text("phone-sync") == "Sync now",
+        format!("done {done}, {some} of {all}, {:?}, {:?}", app.phone.trouble(), text("phone-last")),
+    );
+    shot("phone-stopped");
+    announce();
+    press(on_page("phone-sync"));
+    let done = synced();
+    let rest = last().map_or(0, |l| l.files.copied);
+    check(
+        "phone: the next sync copies only the rest, and the page says so",
+        done && rest + some == all && here().len() == all && text("phone-last").contains(&format!("{} copied", crate::widgets::plural(rest, "song", "songs"))),
+        format!("{} of {all}, {rest} now, {:?}", here().len(), text("phone-last")),
+    );
+    shot("phone-synced");
+
+    // Done on the phone: it comes back when the phone asks, without a word here.
+    let songs = here();
+    let (a, b) = (songs[0], songs[1]);
+    let liked = app.store().track_ix.get(&a).is_some_and(|&t| app.store().liked(t));
+    let now = glib::real_time() / 1000;
+    let event = vinile_library::plays::PlayEvent { track_id: b, started_at_ms: now - 90_000, ms_played: 80_000, duration_ms: Some(80_000), context: None, end: vinile_library::plays::End::Finished };
+    let did = [phone.set_like(a, !liked).err(), phone.record_play(&event).err(), phone.create_playlist("From the phone", &[a, b]).err()];
+    let plays = || app.lib.reader().and_then(|c| Ok(c.query_row("SELECT COUNT(*) FROM play_events", [], |r| r.get::<_, i64>(0))?)).unwrap_or(-1);
+    let before = plays();
+    app.settings.borrow_mut().phone_auto_sync = false;
+    door.want_sync();
+    announce();
+    pump(300);
+    let quiet = idle() && plays() == before;
+    app.settings.borrow_mut().phone_auto_sync = true;
+    door.want_sync();
+    announce();
+    let began = !idle();
+    let done = synced();
+    let store = app.store();
+    let list = store.playlists.iter().find(|p| p.title == "From the phone").map(|p| (p.id, p.entries.len()));
+    let file = list.map(|(id, _)| file_lines(app, id).len());
+    check(
+        "phone: it asks, and its like, play and playlist are here at once (not with that turned off)",
+        quiet && began && done && did.iter().all(Option::is_none) && store.track_ix.get(&a).is_some_and(|&t| store.liked(t) != liked) && plays() == before + 1 && file == Some(2),
+        format!("quiet {quiet}, began {began}, {did:?}, list {list:?}, lines {file:?}, plays {before} → {}", plays()),
+    );
+    check("phone: the page says what came back", text("phone-last").contains("1 play, 1 like and 1 playlist change came back."), text("phone-last"));
+    drop(store);
+    announce();
+    pump(200);
+    check("phone: what it asked for before isn't done twice", idle(), String::new());
+
+    // Less than everything.
+    if let Some(r) = on_page("phone-all").and_downcast::<adw::SwitchRow>() {
+        r.set_active(false);
+    }
+    wait_for(3000, || on_page("phone-playlists").is_some() && app.phone.view().is_some_and(|v| v.size.0 == 0));
+    press(on_page("phone-playlists"));
+    let is_check = |w: &gtk::Widget| w.is::<gtk::CheckButton>() && crate::a11y::text_of(w).contains("From the phone");
+    let find = || app.window.visible_dialog().and_then(|d| on_screen(d.upcast_ref(), &is_check).into_iter().next());
+    wait_for(3000, || find().is_some());
+    if let Some(c) = find().and_downcast::<gtk::CheckButton>() {
+        c.set_active(true);
+    }
+    pump(100);
+    let total = in_dialog("phone-total").map(|w| crate::a11y::text_of(&w)).unwrap_or_default();
+    shot("phone-choose");
+    if let Some(d) = app.window.visible_dialog() {
+        d.close();
+    }
+    let chosen = wait_for(3000, || app.phone.view().is_some_and(|v| v.size.0 == 2));
+    pump(300);
+    check("phone: one playlist chosen", chosen && total.contains("2 songs") && text("phone-size").contains("for 2 songs"), format!("{total:?}, {:?}", text("phone-size")));
+    shot("phone-some");
+    press(on_page("phone-sync"));
+    let done = synced();
+    check("phone: the rest is deleted there, not here", done && here().len() == 2 && app.store().tracks.len() == all && song.is_file(), format!("{} there, {} here", here().len(), app.store().tracks.len()));
+
+    // The same list with the keyboard.
+    press(on_page("phone-artists"));
+    wait_for(3000, || app.window.visible_dialog().is_some());
+    pump(300);
+    let mut stops = Vec::new();
+    for _ in 0..3 {
+        crate::a11y::press_tab(app, true);
+        pump(60);
+        stops.extend(gtk::prelude::GtkWindowExt::focus(&app.window).filter(|f| f.is::<gtk::CheckButton>()).map(|f| crate::a11y::text_of(&f)));
+    }
+    let first = stops.first().cloned();
+    stops.sort();
+    stops.dedup();
+    check("phone: Tab goes from the search to each artist's box", stops.len() >= 2, format!("{stops:?}, first {first:?}"));
+    if let Some(d) = app.window.visible_dialog() {
+        d.close();
+    }
+    pump(300);
+
+    // All of it again, and then many songs go.
+    if let Some(r) = on_page("phone-all").and_downcast::<adw::SwitchRow>() {
+        r.set_active(true);
+    }
+    wait_for(3000, || app.phone.view().is_some_and(|v| v.size.0 == all));
+    press(on_page("phone-sync"));
+    synced();
+    let _ = std::fs::remove_dir_all(&dir);
+    wait_for(20_000, || copies(app) == 0);
+    door.want_sync();
+    announce();
+    synced();
+    wait_for(3000, || on_page("phone-delete").is_some());
+    check("phone: 25 songs gone at once, so it asks before they are deleted there", on_page("phone-delete").is_some() && here().len() >= all - 2, format!("{} of {all} there, {:?}", here().len(), last()));
+    shot("phone-held");
+    press(on_page("phone-gone"));
+    wait_for(3000, || app.window.visible_dialog().is_some());
+    pump(300);
+    let listed = app.window.visible_dialog().map(|d| (d.title().to_string(), crate::a11y::text_of(d.upcast_ref()).contains("Zz pretend phone/copy 00")));
+    check("phone: and shows which", listed == Some(("25 songs gone".into(), true)), format!("{listed:?}"));
+    shot("phone-gone");
+    if let Some(d) = app.window.visible_dialog() {
+        d.close();
+    }
+    pump(300);
+    press(on_page("phone-delete"));
+    let done = synced();
+    check("phone: after a yes they go there too", done && here().len() == all - 25 && on_page("phone-delete").is_none(), format!("{} of {}", here().len(), all - 25));
+
+    // It isn't there any more, by hand and by itself.
+    let at = door.address();
+    drop(door);
+    pump(200);
+    press(on_page("phone-sync"));
+    synced();
+    check("phone: gone from the network, the page says so and takes an address", on_page("phone-address").is_some(), format!("{:?} at {at}", app.phone.trouble()));
+    shot("phone-away");
+    let door = Listener::open(phone.clone(), "127.0.0.1:0".parse().unwrap(), Patience::default(), |_| {}).unwrap();
+    press(on_page("phone-address"));
+    wait_for(3000, || in_dialog("phone-typed").is_some_and(|w| w.is_mapped()));
+    if let Some(e) = in_dialog("phone-typed").and_downcast::<gtk::Entry>() {
+        e.set_text(&door.address().to_string());
+    }
+    let pressed = answer("Connect");
+    let done = synced();
+    check("phone: a typed address is used", pressed && done && app.phone.trouble().is_none() && on_page("phone-address").is_none(), format!("{:?}", app.phone.trouble()));
+
+    press(on_page("phone-unpair"));
+    let pressed = answer("Unpair");
+    let offered = wait_for(8000, || on_page("phone-pair").is_some());
+    check("phone: unpaired here and there, its songs stay", pressed && offered && phone.computer().is_ok_and(|c| c.is_none()) && here().len() == all - 25, format!("{pressed} {offered}, {} songs", here().len()));
+    drop(door);
+    let _ = std::fs::remove_dir_all(&own);
+    crate::pages::set_tab(0);
+    app.go(Route::Home);
 }

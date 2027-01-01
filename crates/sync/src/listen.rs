@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ pub struct Announcement {
     /// `id`: the key it will prove to have.
     pub id: String,
     pub port: u16,
-    /// `want`: another number each time the phone wants to sync.
+    /// `want`: another number each time the phone wants to sync, which it does when this opens.
     pub want: u64,
 }
 
@@ -52,7 +52,7 @@ struct Shared {
     address: SocketAddr,
     closed: AtomicBool,
     open: AtomicUsize,
-    want: AtomicUsize,
+    want: AtomicU64,
     invited: Mutex<Option<(Invitation, Instant)>>,
 }
 
@@ -73,7 +73,8 @@ impl Listener {
             address: socket.local_addr()?,
             closed: AtomicBool::new(false),
             open: AtomicUsize::new(0),
-            want: AtomicUsize::new(0),
+            // Never one it had before: the computer would think it knew.
+            want: AtomicU64::new(crate::now_ms() as u64),
             invited: Mutex::new(None),
         });
         let socket = Arc::new(socket);
@@ -99,7 +100,7 @@ impl Listener {
             Some(i) => i.id(),
             None => s.phone.computer().ok()?.map(|_| s.phone.id().to_string())?,
         };
-        Some(Announcement { id, port: s.address.port(), want: s.want.load(Ordering::Relaxed) as u64 })
+        Some(Announcement { id, port: s.address.port(), want: s.want.load(Ordering::Relaxed) })
     }
 
     /// The code was scanned: for the next minutes, wait for the computer that showed it.
@@ -211,7 +212,7 @@ impl Shared {
             m => return Err(unexpected(&m)),
         };
         // Said all the same, so the computer can say which one to update.
-        link.send(&Message::Paired { protocol: PROTOCOL, device: self.phone.id().to_string(), name: self.phone.name().to_string() })?;
+        link.send(&Message::Paired { protocol: PROTOCOL, device: self.phone.id().to_string(), name: self.phone.name().to_string(), room: self.phone.room()? })?;
         anyhow::ensure!(protocol == PROTOCOL, "the computer has another version of Vinile: update the older one");
         match link.recv()? {
             Message::Kept => {}

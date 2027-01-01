@@ -90,6 +90,11 @@ struct ScanNews {
     updated: usize,
 }
 
+fn read_moods(lib: &Library) -> std::collections::HashSet<(i64, vinile_analysis::Mood)> {
+    let marks = lib.reader().ok().and_then(|c| Library::mood_exclusions(&c).ok()).unwrap_or_default();
+    marks.into_iter().filter_map(|(t, m)| Some((t, vinile_analysis::Mood::from_id(&m)?))).collect()
+}
+
 /// "Now Playing" is sent after this much playing (checked every step).
 const NOW_PLAYING_AFTER: Duration = Duration::from_secs(5);
 const NOW_PLAYING_STEP: Duration = Duration::from_millis(250);
@@ -165,6 +170,8 @@ pub struct App {
     pub mix_generation: Cell<u64>,
     /// Home → Continue playing, as last shown (cards refer to it by index).
     pub continue_items: RefCell<Vec<crate::resume::ContinueItem>>,
+    /// The paired phone.
+    pub phone: crate::phone::PhoneSync,
 }
 
 impl App {
@@ -236,14 +243,7 @@ impl App {
             settings.analysis_gpu,
             settings.analysis_maest,
         );
-        let mood_exclusions = lib
-            .reader()
-            .ok()
-            .and_then(|c| vinile_library::Library::mood_exclusions(&c).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(t, m)| Some((t, vinile_analysis::Mood::from_id(&m)?)))
-            .collect();
+        let mood_exclusions = read_moods(&lib);
         let t = std::time::Instant::now();
         let store = Store::load(&lib).unwrap_or_else(|e| {
             tracing::error!("could not read the library: {e:#}");
@@ -295,6 +295,7 @@ impl App {
             mix_set: RefCell::new(None),
             mix_generation: Cell::new(0),
             continue_items: RefCell::new(Vec::new()),
+            phone: Default::default(),
         });
         app.update_gain_values();
         app.apply_compact();
@@ -976,6 +977,14 @@ impl App {
         }
         if first_sound && matches!(self.route(), Route::Home | Route::Explore | Route::Mix(_)) {
             self.refresh();
+        }
+    }
+
+    /// The "not this mood" marks were changed by something else (a phone): read them again.
+    pub fn reload_moods(&self) {
+        let now = read_moods(&self.lib);
+        if self.mood_exclusions.replace(now.clone()) != now {
+            self.mix_generation.set(self.mix_generation.get() + 1);
         }
     }
 
