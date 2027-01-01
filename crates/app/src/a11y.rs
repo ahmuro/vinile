@@ -20,6 +20,8 @@ thread_local! {
     static TAB_BACK: Cell<bool> = const { Cell::new(false) };
     /// When the last key was pressed: see [`key_just_pressed`].
     static LAST_KEY: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    /// When a mouse button or a finger last went down or up: see [`pointer_just_used`].
+    static LAST_POINTER: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
 
 /// Whether a key was pressed just now: a focus change that follows one is the keyboard's.
@@ -29,6 +31,32 @@ pub fn key_just_pressed() -> bool {
 
 fn note_key() {
     LAST_KEY.with(|k| k.set(Some(std::time::Instant::now())));
+}
+
+/// Whether the mouse or a finger was pressed or let go just now, after the last key: a focus
+/// change that follows is a click's.
+pub fn pointer_just_used() -> bool {
+    LAST_POINTER.with(Cell::get).is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500) && LAST_KEY.with(Cell::get).is_none_or(|k| k < t))
+}
+
+/// (The checks call it too, before what a click does.)
+pub fn note_pointer() {
+    LAST_POINTER.with(|p| p.set(Some(std::time::Instant::now())));
+}
+
+/// Watch the clicks and touches on their way (each goes on as usual), for
+/// [`pointer_just_used`].
+pub fn watch_pointer(window: &impl IsA<gtk::Widget>) {
+    let c = gtk::EventControllerLegacy::new();
+    c.set_propagation_phase(gtk::PropagationPhase::Capture);
+    c.connect_event(|_, e| {
+        use gdk::EventType::{ButtonPress, ButtonRelease, TouchBegin, TouchEnd};
+        if matches!(e.event_type(), ButtonPress | ButtonRelease | TouchBegin | TouchEnd) {
+            note_pointer();
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(c);
 }
 
 /// The name a screen reader says for `w`.

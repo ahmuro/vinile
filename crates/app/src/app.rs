@@ -218,6 +218,7 @@ impl App {
         root.append(&bar.root);
         window.set_content(Some(&root));
         crate::a11y::watch_keys(&window);
+        crate::a11y::watch_pointer(&window);
 
         let gain = Arc::new(GainTable::default());
         *gain.mode.write().unwrap() = settings.replaygain;
@@ -300,17 +301,22 @@ impl App {
         app.apply_theme();
         crate::theme::follow_desktop(&app);
         // Wherever the keyboard takes the focus in a page, the sticky header mustn't cover it.
-        // (Not when the focus moves for another reason, such as its row going away after a
-        // click: the page stays where it was.)
+        // When a click takes it (or the row it was on goes away after one), the page stays
+        // where it was.
         let a = Rc::downgrade(&app);
         app.window.connect_focus_widget_notify(move |w| {
             let Some(app) = a.upgrade() else { return };
-            if crate::a11y::key_just_pressed()
+            let (key, click) = (crate::a11y::key_just_pressed(), crate::a11y::pointer_just_used());
+            if (key || click)
                 && let Some(f) = gtk::prelude::GtkWindowExt::focus(w)
                 && let Some(pl) = app.page_list()
                 && f.is_ancestor(&pl.list)
             {
-                pl.keep_focus_clear();
+                if click {
+                    pl.stay();
+                } else {
+                    pl.keep_focus_clear();
+                }
             }
         });
         app

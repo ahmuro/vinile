@@ -194,6 +194,7 @@ How pages work:
 - **Built fresh.** Every page is rebuilt on navigation, and Back restores the scroll position.
 - **Virtualized lists.** A page is one `GtkListView` whose items are fixed widgets (hero, filter, headers), recycled track rows, and recycled rows of cards. Only what's on screen exists, and covers load only for rows near the visible area.
 - **Rebuilds in place.** A page rebuilt by an edit stays hidden on top of the old one until it has scrolled to the same rows, then replaces it. That's why adding to a playlist or answering something in Insights doesn't jump.
+- **Clicks don't move the page.** GTK scrolls a list to an item that gets the focus, and a tab is one tall item: the first press on a button in it would move the button away from under the pointer. The page holds its place when a click takes the focus (`PageList::stay`); the keyboard still scrolls to what it reaches.
 - **Tabbed pages.** Settings and Insights use `pages/tabbed.rs`: a compact header, a row of tabs, and a sticky bar (a window handle) with the title and the same tabs, kept in step.
 - **Sidebar.** Changing pages only moves the sidebar's highlight. The sidebar is rebuilt only when the library or the playlists change, so a double-click's second press never lands on a widget that was just replaced.
 - **Cards to share** (`recap/`) are made in three steps:

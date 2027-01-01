@@ -908,6 +908,20 @@ impl PageList {
         (0..pos).all(|p| matches!(self.at(p), Some(At::Widget)))
     }
 
+    /// A click took the focus into another item: stay where the page is. GTK scrolls to an item
+    /// that gets the focus, and a tall one (a whole tab of Insights or Settings) goes to the top
+    /// of the view: on the press already, so the button is no longer under the pointer when it
+    /// is let go, and the click is lost.
+    ///
+    /// GTK does it at the next layout, from a place it remembers, and takes that place from the
+    /// scroll position whenever it changes: so a step away and back, before anything is drawn.
+    pub fn stay(&self) {
+        let adj = self.scroller.vadjustment();
+        let v = adj.value();
+        adj.set_value(if v >= 1.0 { v - 1.0 } else { v + 1.0 });
+        adj.set_value(v);
+    }
+
     /// Once the list has scrolled to the newly focused item (after this frame), make sure the
     /// sticky header doesn't cover it. GTK scrolls just enough to show the item, so going up
     /// it lands at the top edge, under the header: scroll it to just below the header, or,

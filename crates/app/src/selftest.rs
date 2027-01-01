@@ -939,6 +939,46 @@ fn listening_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String), pu
         let missing: Vec<&String> = wanted.iter().filter(|w| l.plays > 0 && !seen.contains(w)).collect();
         check(&format!("listening: {name} shows its plays, artists and songs"), missing.is_empty(), format!("{missing:?}"));
     }
+    // The first click on a row of buttons: the press takes the focus into the tab, one tall
+    // item, and the page mustn't move, not for a single frame (the click would be lost). Opened on the tab; coming from
+    // another tab; and with the page scrolled a little.
+    for (how, by) in [("opened on it", 0.0), ("from another tab", 0.0), ("scrolled", 60.0)] {
+        app.go(Route::Home);
+        pump(300);
+        if how == "from another tab" {
+            crate::pages::insights::set_tab(crate::pages::insights::QUALITY);
+            app.go(Route::Insights);
+            pump(400);
+            if let Some(b) = crate::find_button(&content(), "Listening").and_downcast::<gtk::ToggleButton>() {
+                crate::a11y::note_pointer();
+                b.grab_focus();
+                b.set_active(true);
+            }
+        } else {
+            open(app, Range::Days30);
+        }
+        pump(500);
+        app.scroll_to(by);
+        pump(200);
+        let before = app.scroll_here();
+        let b = crate::find_button(&content(), "Last 12 months");
+        let drawn = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let clock = app.window.frame_clock();
+        let watch = clock.as_ref().map(|c| {
+            let (d, a) = (drawn.clone(), Rc::downgrade(app));
+            c.connect_after_paint(move |_| d.borrow_mut().extend(a.upgrade().map(|a| a.scroll_here())))
+        });
+        crate::a11y::note_pointer();
+        let took = b.is_some_and(|b| b.grab_focus());
+        pump(300);
+        if let (Some(c), Some(id)) = (clock, watch) {
+            c.disconnect(id);
+        }
+        let drawn = drawn.take();
+        // (GTK's list may round a place down by a pixel.)
+        let still = !drawn.is_empty() && drawn.iter().all(|v| (v - before).abs() < 1.5);
+        check(&format!("listening: the first click doesn't move the page ({how})"), took && still && (before - by).abs() < 1.5, format!("at {before}, then drawn at {drawn:?}, focus taken: {took}"));
+    }
     // The Play button plays the ranking in its order, and the title leads back here.
     open(app, Range::All);
     pump(400);
