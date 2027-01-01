@@ -14,6 +14,7 @@ use gtk::{gdk, glib};
 use image::{DynamicImage, RgbImage, RgbaImage, imageops};
 
 use crate::palette::{self, Palette};
+use crate::theme::Theme;
 
 /// Save a picture as a JPEG: `file` is the whole picture or, if that fails, what it was before.
 pub fn save_jpeg(img: &RgbImage, file: &Path) -> anyhow::Result<()> {
@@ -150,37 +151,73 @@ pub fn texture(img: &RgbaImage) -> gdk::Texture {
         .upcast()
 }
 
-/// Per-palette CSS classes (`.pal-N { --sn-tint; --sn-accent }`), so each hero takes its own
-/// artwork colours while the player bar follows the playing track.
+/// Per-palette CSS classes, so each hero and tile takes its own artwork's colours while the
+/// player bar follows the playing track, and the theme around them (see [`crate::theme`]).
 ///
 /// New classes are written into the stylesheet once per main-loop turn, not one by one: every
 /// reload restyles the whole window, and a page of artist tiles asks for hundreds of classes.
 #[derive(Default)]
 pub struct Palettes {
-    rules: Rc<RefCell<HashMap<String, usize>>>,
+    ids: RefCell<HashMap<[[u8; 3]; 2], usize>>,
+    /// Every palette asked for, by its number.
+    known: RefCell<Vec<Palette>>,
+    theme: std::cell::Cell<Theme>,
     css: Rc<RefCell<String>>,
     pending: Rc<std::cell::Cell<bool>>,
     pub provider: gtk::CssProvider,
 }
 
 impl Palettes {
+    /// The class for what shows the picture itself (a tile, a mix's cover, the lyrics).
     pub fn class_for(&self, p: &Palette) -> String {
-        let key = format!("{}{}", Palette::hex(p.tint), Palette::hex(p.accent));
-        let mut rules = self.rules.borrow_mut();
-        let n = rules.len();
-        let id = *rules.entry(key.clone()).or_insert(n);
-        if id == n {
-            self.css.borrow_mut().push_str(&format!(".pal-{id} {{ --sn-tint: {}; --sn-accent: {}; }}\n", &key[..7], &key[7..]));
-            if !self.pending.replace(true) {
-                let (css, pending, provider) = (self.css.clone(), self.pending.clone(), self.provider.clone());
-                // Before the next frame is laid out, so new widgets get their colours at once.
-                glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
-                    pending.set(false);
-                    provider.load_from_string(&css.borrow());
-                    glib::ControlFlow::Break
-                });
-            }
+        format!("pal-{}", self.id(p))
+    }
+
+    /// The class for a page header or the player bar: the picture's colours, unless the theme
+    /// has others for them.
+    pub fn header_class(&self, p: &Palette) -> String {
+        format!("hpal-{}", self.id(p))
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.theme.get()
+    }
+
+    /// Another theme: everything on screen changes to it at once.
+    pub fn set_theme(&self, t: Theme) {
+        if self.theme.replace(t) == t && !self.css.borrow().is_empty() {
+            return;
         }
-        format!("pal-{id}")
+        let mut css = t.root_css();
+        for (id, p) in self.known.borrow().iter().enumerate() {
+            css.push_str(&t.palette_css(id, p));
+        }
+        *self.css.borrow_mut() = css;
+        self.load_soon();
+    }
+
+    fn id(&self, p: &Palette) -> usize {
+        let mut known = self.known.borrow_mut();
+        let n = known.len();
+        let id = *self.ids.borrow_mut().entry([p.tint, p.accent]).or_insert(n);
+        if id == n {
+            known.push(*p);
+            self.css.borrow_mut().push_str(&self.theme.get().palette_css(id, p));
+            self.load_soon();
+        }
+        id
+    }
+
+    fn load_soon(&self) {
+        if self.pending.replace(true) {
+            return;
+        }
+        let (css, pending, provider) = (self.css.clone(), self.pending.clone(), self.provider.clone());
+        // Before the next frame is laid out, so new widgets get their colours at once.
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            pending.set(false);
+            provider.load_from_string(&css.borrow());
+            glib::ControlFlow::Break
+        });
     }
 }

@@ -126,9 +126,10 @@ impl Http {
         Ok(resp.body_mut().with_config().limit(MAX_IMAGE).read_to_vec()?)
     }
 
-    /// Save `url` to the file `to` (at most `max` bytes), reporting the bytes received so far.
-    /// A larger file than `max`, or an HTTP error, fails.
-    pub fn download(&self, url: &str, to: &std::path::Path, max: u64, progress: &mut dyn FnMut(u64)) -> anyhow::Result<()> {
+    /// Save `url` to the file `to` (at most `max` bytes), reporting the bytes received so far to
+    /// `progress`, which answers whether to go on. A larger file than `max`, an HTTP error or a
+    /// download told to stop fails.
+    pub fn download(&self, url: &str, to: &std::path::Path, max: u64, progress: &mut dyn FnMut(u64) -> bool) -> anyhow::Result<()> {
         use std::io::{Read, Write};
         refuse_if_offline(url)?;
         let mut resp = self
@@ -155,7 +156,9 @@ impl Http {
             }
             out.write_all(&buf[..n])?;
             total += n as u64;
-            progress(total);
+            if !progress(total) {
+                bail!("stopped");
+            }
         }
         out.sync_all()?;
         Ok(())
@@ -190,7 +193,7 @@ mod tests {
             http.post_form(url, &[]).err(),
             http.post_json(url, &Value::Null, &[]).err(),
             http.get_bytes(url).err(),
-            http.download(url, std::path::Path::new("/nonexistent/x"), 1, &mut |_| {}).err(),
+            http.download(url, std::path::Path::new("/nonexistent/x"), 1, &mut |_| true).err(),
         ];
         for e in errors {
             assert_eq!(e.map(|e| e.to_string()).as_deref(), Some("http://127.0.0.1:9/x: no network in check runs"));

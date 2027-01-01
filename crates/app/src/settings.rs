@@ -13,6 +13,35 @@ pub enum ReplayGain {
     Album,
 }
 
+/// Where the accent colour comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AccentFrom {
+    /// The playing track's cover, and each page's own picture.
+    #[default]
+    Artwork,
+    /// The desktop's accent colour.
+    Desktop,
+    /// `Settings::accent_color`.
+    Chosen,
+}
+
+/// What colours the page headers and the player bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HeaderTint {
+    #[default]
+    Artwork,
+    Accent,
+    Neutral,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Background {
+    #[default]
+    NearBlack,
+    Black,
+    Grey,
+}
+
 /// Optional track-table columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,6 +62,11 @@ pub struct Settings {
     /// Sink `node.name`; `None`: the system default.
     pub output_device: Option<String>,
     pub replaygain: ReplayGain,
+    pub accent_from: AccentFrom,
+    /// The accent picked by hand ("#rrggbb"), kept while it comes from elsewhere.
+    pub accent_color: String,
+    pub header_tint: HeaderTint,
+    pub background: Background,
     /// 40 px rows instead of 48 px.
     pub compact_rows: bool,
     pub columns: Columns,
@@ -78,6 +112,8 @@ pub struct Settings {
     pub auto_backup: bool,
     /// Closing the window while music plays leaves it playing (open Vinile again to see it).
     pub keep_playing_on_close: bool,
+    /// With that on: an icon in the desktop's tray, where it has one.
+    pub tray_icon: bool,
     /// A notification when the track changes, while the window isn't in front.
     pub notify_track_change: bool,
     /// Shortcuts that work in any app (the desktop's GlobalShortcuts portal).
@@ -101,6 +137,10 @@ impl Default for Settings {
             auto_repair_playlists: true,
             output_device: None,
             replaygain: ReplayGain::Off,
+            accent_from: AccentFrom::Artwork,
+            accent_color: "#9fb4ff".into(),
+            header_tint: HeaderTint::Artwork,
+            background: Background::NearBlack,
             compact_rows: false,
             columns: Columns::default(),
             online_images: true,
@@ -124,6 +164,7 @@ impl Default for Settings {
             autoplay: true,
             auto_backup: true,
             keep_playing_on_close: false,
+            tray_icon: true,
             notify_track_change: false,
             global_shortcuts: false,
             pause_on_device_loss: true,

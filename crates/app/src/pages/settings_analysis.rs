@@ -50,12 +50,19 @@ fn maest_text(st: &AnalysisState) -> String {
     }
     let c = m.counts;
     if c.total == 0 {
-        return "A second pass with a larger model that hears similarity better".to_string();
+        return "A second pass with a larger model that is slightly better at what sounds alike, and takes several times as long. It can be turned off at any time".to_string();
     }
     if c.done + c.failed >= c.total && m.in_use {
         return "In use for radio and similar tracks".to_string();
     }
-    let progress = format!("{} of {} tracks", fmt_count(c.done), fmt_count(c.total));
+    let mut progress = format!("{} of {} tracks", fmt_count(c.done), fmt_count(c.total));
+    // While something is running: how long this pass has to go, next to the switch that stops it.
+    if st.phase == Phase::Running
+        && let Some(min) = st.maest_minutes()
+    {
+        let time = time_left(min);
+        progress = if m.running { format!("{progress} · {time} left") } else { format!("{progress} · roughly {} more after the first pass", time.trim_start_matches("about ")) };
+    }
     let text = if m.in_use { format!("In use · {progress}; the rest join as they are done") } else { format!("{progress} · used once nearly all have it") };
     match &m.card_problem {
         Some(why) => format!("{text} · on the processor: the graphics card can't run it ({why})"),
@@ -63,11 +70,14 @@ fn maest_text(st: &AnalysisState) -> String {
     }
 }
 
+/// "about 25 min", "about 11 h".
+fn time_left(minutes: f64) -> String {
+    let mins = minutes.ceil() as u64;
+    if mins >= 90 { format!("about {} h", (mins + 30) / 60) } else { format!("about {} min", mins.max(1)) }
+}
+
 fn eta(left: usize, per_minute: Option<f64>) -> Option<String> {
-    per_minute.filter(|r| *r > 0.0).map(|r| {
-        let mins = (left as f64 / r).ceil() as u64;
-        if mins >= 90 { format!("about {} h left", (mins + 30) / 60) } else { format!("about {} min left", mins.max(1)) }
-    })
+    per_minute.filter(|r| *r > 0.0).map(|r| format!("{} left", time_left(left as f64 / r)))
 }
 
 /// "1,234 of 2,821 tracks" and what is going on.
@@ -123,7 +133,7 @@ pub fn analysis(app: &Rc<App>) -> gtk::Widget {
     let a = Rc::downgrade(app);
     g.add(&switch_row(
         "Analyse my music",
-        &format!("The first time, this downloads the analysis models from essentia.upf.edu ({}, and {} for MAEST)", mb(models::total_size()), mb(models::MAEST.size)),
+        &format!("The first time, this downloads the analysis models from essentia.upf.edu ({}, and {} more with finer similarity)", mb(models::total_size()), mb(models::MAEST.size)),
         s.analysis,
         move |on| {
             if let Some(app) = a.upgrade() {
@@ -185,13 +195,24 @@ pub fn analysis(app: &Rc<App>) -> gtk::Widget {
     let models_row = adw::ActionRow::new();
     let link = gtk::LinkButton::with_label(models::INFO_URL, "About the models");
     link.set_valign(gtk::Align::Center);
+    // MAEST turned off: its model takes up space for nothing.
+    let delete = button(&format!("Delete MAEST ({})", mb(models::MAEST.size)), "");
+    delete.set_tooltip_text(Some("Delete the model of finer similarity. Its results are kept, and the model is downloaded again if you turn it back on"));
+    let a = Rc::downgrade(app);
+    delete.connect_clicked(move |_| {
+        if let Some(app) = a.upgrade() {
+            app.analysis.send(Job::DeleteMaest);
+        }
+    });
+    models_row.add_suffix(&delete);
     models_row.add_suffix(&link);
     let dir = crate::analysis::models_dir(&app.lib);
     let show_models = {
-        let r = models_row.downgrade();
+        let (r, delete) = (models_row.downgrade(), delete.downgrade());
         move |st: &AnalysisState| {
-            let Some(r) = r.upgrade() else { return };
+            let (Some(r), Some(delete)) = (r.upgrade(), delete.upgrade()) else { return };
             let with_maest = st.maest.on;
+            delete.set_visible(!with_maest && models::present(&dir, &models::MAEST));
             r.set_title(if with_maest { "Discogs-EffNet, eight mood models and MAEST" } else { "Discogs-EffNet and eight mood models" });
             let there = models::missing(&dir).is_empty() && (!with_maest || models::present(&dir, &models::MAEST));
             let size = models::total_size() + if with_maest { models::MAEST.size } else { 0 };

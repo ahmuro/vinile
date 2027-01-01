@@ -96,6 +96,47 @@ pub fn run(app: &Rc<App>) -> bool {
     check("create: store matches file", entries(app, pid) == f, format!("{:?}", entries(app, pid)));
     check("create: entries are the tracks' paths", f == rels[..3].to_vec(), format!("{f:?} vs {:?}", &rels[..3]));
 
+    // One it has already and a new one: nothing is added before the answer.
+    {
+        use adw::prelude::*;
+        let press = |button: &str| {
+            // (The dialog's buttons hold their label as a widget of its own.)
+            let text = |b: &gtk::Widget| b.is::<gtk::Button>() && crate::a11y::text_of(b) == button;
+            let find = || app.window.visible_dialog().and_then(|d| on_screen(d.upcast_ref(), &text).into_iter().next());
+            // (A dialog is on screen a moment before what it holds.)
+            wait_for(2000, || find().is_some());
+            let b = find();
+            if let Some(b) = b.and_downcast_ref::<gtk::Button>() {
+                b.emit_clicked();
+            }
+            let closed = wait_for(2000, || app.window.visible_dialog().is_none());
+            b.is_some() && closed
+        };
+        let ask = |ids: &[i64]| {
+            app.add_ids_to_playlist(pid, ids, None);
+            wait_for(2000, || app.window.visible_dialog().is_some_and(|d| d.is_mapped()));
+            let d = app.window.visible_dialog().and_downcast::<adw::AlertDialog>();
+            d.and_then(|d| d.heading()).map(|h| h.to_string()).unwrap_or_default()
+        };
+        let before = file_lines(app, pid);
+        let heading = ask(&[ids[0], ids[3]]);
+        let waits = file_lines(app, pid) == before;
+        let cancelled = press("Cancel") && file_lines(app, pid) == before;
+        check("add: asks about a track the playlist has already", heading == "1 of 2 tracks is already in “Selftest”" && waits && cancelled, format!("{heading:?}, waits {waits}, cancelled {cancelled}"));
+        ask(&[ids[0], ids[3]]);
+        let pressed = press("Add the new one");
+        let f = file_lines(app, pid);
+        check("add: only the new one", pressed && f.len() == 4 && f[3] == rels[3], format!("pressed {pressed}, {f:?}"));
+        let undone = app.undo_last();
+        check("add: Undo takes it out again", undone && file_lines(app, pid) == before && entries(app, pid) == before, format!("{:?}", file_lines(app, pid)));
+        let heading = ask(&[ids[0]]);
+        let pressed = press("Add anyway");
+        let f = file_lines(app, pid);
+        check("add: the same track again, when told to", heading == "Already in “Selftest”" && pressed && f.len() == 4 && f[3] == rels[0], format!("{heading:?}, {f:?}"));
+        app.undo_last();
+        check("add: Undo takes out the new entry, not the first", file_lines(app, pid) == before, format!("{:?}", file_lines(app, pid)));
+    }
+
     // Insert the 4th track at position 1 (drop between rows).
     app.add_ids_to_playlist(pid, &[ids[3]], Some(1));
     let f = file_lines(app, pid);
@@ -2213,6 +2254,10 @@ pub fn play_checks(app: &Rc<App>) -> bool {
             }
         }
     }
+    header_checks(app, &mut check);
+    theme_checks(app, &mut check);
+    play_button_checks(app, &mut check);
+
     // Liked tracks (Home's row): the Tracks page with only liked tracks.
     let liked: Vec<usize> = { let s = app.store(); (0..s.tracks.len()).filter(|&t| s.liked(t)).take(3).collect() };
     if !liked.is_empty() {
@@ -2245,4 +2290,226 @@ pub fn play_checks(app: &Rc<App>) -> bool {
     send(Command::Stop);
     pump(300);
     ok
+}
+
+/// The widgets on screen under `root` that `is` picks.
+fn on_screen(root: &gtk::Widget, is: &dyn Fn(&gtk::Widget) -> bool) -> Vec<gtk::Widget> {
+    use gtk::prelude::*;
+    fn walk(w: &gtk::Widget, is: &dyn Fn(&gtk::Widget) -> bool, out: &mut Vec<gtk::Widget>) {
+        if w.is_mapped() && is(w) {
+            out.push(w.clone());
+        }
+        let mut c = w.first_child();
+        while let Some(ch) = c {
+            walk(&ch, is, out);
+            c = ch.next_sibling();
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, is, &mut out);
+    out
+}
+
+fn with_class(root: &gtk::Widget, class: &str) -> Vec<gtk::Widget> {
+    use gtk::prelude::*;
+    on_screen(root, &|w| w.has_css_class(class))
+}
+
+/// However far a page is scrolled, its top edge drags the window: by its header, then by the
+/// bar that replaces it.
+fn header_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
+    use gtk::prelude::*;
+    for r in [Route::Home, Route::Recents, Route::Explore, Route::Tracks, Route::Albums, Route::Artists, Route::Genres, Route::Settings, Route::Insights] {
+        app.go(r.clone());
+        pump(300);
+        let Some(pl) = app.page_list() else { continue };
+        let adj = pl.scroller.vadjustment();
+        let end = (adj.upper() - adj.page_size()).min(300.0);
+        let (mut bare, mut y) = (Vec::new(), 0.0);
+        while y <= end {
+            adj.set_value(y);
+            pump(50);
+            let handle = pl.root.pick(8.0, 4.0, gtk::PickFlags::DEFAULT).and_then(|w| w.ancestor(gtk::WindowHandle::static_type()));
+            if handle.is_none() {
+                bare.push(y as i32);
+            }
+            y += 20.0;
+        }
+        let bar = with_class(pl.root.upcast_ref(), "sn-sticky").len();
+        check(&format!("header: {r:?} drags the window from its top at any scroll"), bare.is_empty() && (end < 300.0 || bar == 1), format!("not at {bare:?} of 0 to {end}, bar {bar}"));
+        adj.set_value(0.0);
+    }
+    // Recents' filters, in the page and in the bar.
+    app.go(Route::Recents);
+    pump(300);
+    let Some(pl) = app.page_list() else { return };
+    let chips = |class: &str| with_class(pl.root.upcast_ref(), class).first().map(|b| with_class(b, "sn-chip-btn")).unwrap_or_default();
+    let on = |v: &[gtk::Widget]| v.iter().filter_map(|b| b.downcast_ref::<gtk::ToggleButton>()).find(|b| b.is_active()).and_then(|b| b.label()).map(|l| l.to_string());
+    let in_page = chips("sn-filterbar");
+    pl.scroller.vadjustment().set_value(600.0);
+    pump(400);
+    let in_bar = chips("sn-sticky");
+    if let Some(b) = in_bar.get(1).and_then(|b| b.downcast_ref::<gtk::ToggleButton>()) {
+        b.set_active(true);
+    }
+    pump(400);
+    let at = pl.scroller.vadjustment().value();
+    check(
+        "recents: a filter picked in the bar opens at its top, both rows on it",
+        in_bar.len() == 6 && on(&in_bar).as_deref() == Some("Albums") && on(&in_page).as_deref() == Some("Albums") && at == 0.0,
+        format!("bar {:?}, page {:?}, at {at}", on(&in_bar), on(&in_page)),
+    );
+}
+
+/// Every Play button turns into Pause while what it plays is playing, and pauses it.
+fn play_button_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
+    use gtk::prelude::*;
+    use vinile_playback::engine::{Command, PlayState};
+
+    use crate::search::{Top, search};
+
+    let says = |b: &gtk::Button| b.tooltip_text().map(|t| t.to_string()).unwrap_or_default();
+    let state = |s: PlayState| wait_for(3000, || app.player().play_state() == s);
+    // Play, Pause, Play again: what the button says each time, and whether the player followed.
+    let round = |b: &gtk::Button| {
+        let mut said = vec![says(b)];
+        let mut followed = true;
+        for s in [PlayState::Playing, PlayState::Paused, PlayState::Playing] {
+            b.emit_clicked();
+            followed &= state(s);
+            pump(200);
+            said.push(says(b));
+        }
+        (followed && said == ["Play", "Pause", "Play", "Pause"], format!("{said:?}, followed {followed}"))
+    };
+    let button = |root: &gtk::Widget, class: &str, n: usize| with_class(root, class).get(n).and_then(|w| w.clone().downcast::<gtk::Button>().ok());
+    let stop = || {
+        app.player().send(Command::Stop);
+        state(PlayState::Stopped);
+        pump(100);
+    };
+
+    // The top result: two tracks, and something that isn't a track.
+    let (mut tracks, mut other) = (Vec::new(), None);
+    {
+        let s = app.store();
+        let titles = s.tracks.iter().take(400).map(|t| t.title.clone());
+        for q in titles.chain(s.artists.iter().take(100).map(|a| a.name.clone())) {
+            match search(&s, &q).top {
+                Some(Top::Track(t)) if tracks.len() < 2 && tracks.iter().all(|(_, id)| *id != s.tracks[t].id) => tracks.push((q, s.tracks[t].id)),
+                Some(Top::Artist(_) | Top::Album(_)) if other.is_none() => other = Some(q),
+                _ => {}
+            }
+            if tracks.len() == 2 && other.is_some() {
+                break;
+            }
+        }
+    }
+    let top = |q: &str| {
+        app.go(Route::Home);
+        crate::pages::set_search(q);
+        app.go(Route::Search);
+        pump(300);
+        let card = app.page_root().and_then(|r| with_class(&r, "sn-top-result").into_iter().next())?;
+        button(&card, "sn-primary", 0)
+    };
+    stop();
+    if let [(a, id), (b, _)] = &tracks[..] {
+        if let Some(play) = top(a) {
+            let (ok, detail) = round(&play);
+            let label = play.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>().map(|l| l.text().to_string());
+            check("search: the top result's button turns into Pause, and pauses it", ok && app.now_playing() == Some(*id) && label.as_deref() == Some("Pause"), format!("{detail}, label {label:?}"));
+        } else {
+            check("search: the top result has a button", false, a.clone());
+        }
+        let said = top(b).map(|b| says(&b));
+        check("search: another track's button still says Play", said.as_deref() == Some("Play"), format!("{said:?}"));
+    }
+    if let Some(q) = other {
+        stop();
+        let (ok, detail) = top(&q).map(|b| round(&b)).unwrap_or_default();
+        check("search: so does an artist's or an album's", ok, format!("{q:?}: {detail}"));
+    }
+
+    // Cards: only the card that plays changes.
+    stop();
+    app.go(Route::Albums);
+    pump(600);
+    let root = || app.page_root().unwrap_or_else(|| app.window.clone().upcast());
+    if let Some(b) = button(&root(), "sn-card-play", 1) {
+        let (ok, detail) = round(&b);
+        let pausing = with_class(&root(), "sn-card-play").iter().filter(|w| w.tooltip_text().as_deref() == Some("Pause")).count();
+        check("cards: the playing album's button pauses it, the others say Play", ok && pausing == 1, format!("{detail}, {pausing} say Pause"));
+    } else {
+        check("cards: a Play button", false, String::new());
+    }
+
+    // Rows: the same on the playing track, which goes on from where it was.
+    stop();
+    let album = {
+        let s = app.store();
+        s.albums.iter().find(|a| a.tracks.len() >= 3).map(|a| (a.id, s.tracks[a.tracks[2]].id))
+    };
+    if let Some((al, id)) = album {
+        app.go(Route::Album(al));
+        pump(500);
+        let (ok, detail) = button(&root(), "sn-hover-play", 2).map(|b| round(&b)).unwrap_or_default();
+        let rows = with_class(&root(), "sn-hover-play").iter().filter(|w| w.tooltip_text().as_deref() == Some("Pause")).count();
+        let hero = button(&root(), "sn-primary", 0).map(|b| says(&b));
+        check(
+            "rows: the playing track's button pauses it, and the album's own follows",
+            ok && app.now_playing() == Some(id) && rows == 1 && hero.as_deref() == Some("Pause"),
+            format!("{detail}, {rows} rows say Pause, the album {hero:?}"),
+        );
+    }
+    stop();
+}
+
+/// The accent: the artwork's, one picked by hand, and back. Seen on the playing track's title,
+/// which is drawn in it.
+fn theme_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
+    use gtk::prelude::*;
+    use vinile_playback::engine::{Command, PlayState};
+
+    use crate::settings::{AccentFrom, Background, HeaderTint};
+
+    let Some((al, tracks, palette)) = ({
+        let s = app.store();
+        s.albums.iter().filter(|a| a.tracks.len() >= 3).find_map(|a| Some((a.id, a.tracks.clone(), s.tracks[a.tracks[0]].art.as_ref()?.palette)))
+    }) else {
+        return;
+    };
+    app.play(&format!("album:{al}"), &tracks, 0, false);
+    wait_for(3000, || app.player().play_state() == PlayState::Playing);
+    app.go(Route::Album(al));
+    pump(500);
+    let title = app.page_root().and_then(|r| on_screen(&r, &|w| w.has_css_class("sn-row-title") && w.has_css_class("playing")).into_iter().next());
+    let shown = || {
+        pump(300);
+        title.as_ref().map(|t| crate::theme::from_rgba(&t.color()))
+    };
+    let before = app.settings.borrow().clone();
+    let set = |from: AccentFrom, colour: &str| {
+        {
+            let mut s = app.settings.borrow_mut();
+            (s.accent_from, s.accent_color) = (from, colour.to_string());
+            (s.header_tint, s.background) = (HeaderTint::Neutral, Background::Grey);
+        }
+        app.apply_theme();
+    };
+    set(AccentFrom::Artwork, "#5fd0c0");
+    let art = shown();
+    set(AccentFrom::Chosen, "#5fd0c0");
+    let picked = shown();
+    set(AccentFrom::Artwork, "#5fd0c0");
+    let back = shown();
+    check(
+        "accent: from the artwork, picked by hand, and back, at once on the page that is open",
+        art == Some(palette.accent) && picked == Some(crate::palette::accent_of([0x5f, 0xd0, 0xc0])) && back == art && picked != art,
+        format!("artwork {art:?} (the cover's {:?}), picked {picked:?}, back {back:?}", palette.accent),
+    );
+    *app.settings.borrow_mut() = before;
+    app.apply_theme();
+    app.player().send(Command::Stop);
+    wait_for(3000, || app.player().play_state() == PlayState::Stopped);
 }

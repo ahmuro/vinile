@@ -1093,3 +1093,51 @@ fn an_edit_and_a_repair_at_once_both_last() {
     assert_eq!(text.lines().filter(|l| *l == "added.wav").count(), ROUNDS, "every edit is there");
     assert_eq!(text.lines().nth(1), Some(format!("moves-{ROUNDS}.wav").as_str()), "and the last repair");
 }
+
+#[test]
+fn adding_to_a_playlist_finds_what_it_has_already() {
+    use vinile_library::edit::{AlreadyIn, EntryRef};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Music");
+    std::fs::create_dir_all(&root).unwrap();
+    // `copy` has the audio of `thief` under another name; `remaster` and `live` have their own.
+    for (name, n) in [("thief", 1), ("gun", 3), ("copy", 1), ("remaster", 5), ("live", 7)] {
+        wav(&root.join(format!("{name}.wav")), n);
+    }
+    let paths = AppPaths::under(&tmp.path().join("app"));
+    let (lib, _rx) = Library::open(&root, paths.clone(), Options::default()).unwrap();
+    lib.reconcile(false).unwrap();
+    // (Tags, as files with them would have: the same song, and one a good deal longer.)
+    let w = Connection::open(paths.db()).unwrap();
+    for (name, title, ms) in [("thief", "Thief", 303_000), ("gun", "Gun Control", 200_000), ("remaster", "  THIEF ", 304_500), ("live", "Thief", 306_000)] {
+        let n = w
+            .execute("UPDATE tracks SET artist_display = 'Can', title = ?2, duration_ms = ?3 WHERE path = ?1 || '.wav'", rusqlite::params![name, title, ms])
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+    let c = lib.reader().unwrap();
+    let id = |p: &str| one::<i64>(&c, "SELECT id FROM tracks WHERE path = ?1", [p]);
+    let [thief, gun, copy, remaster, live] = ["thief.wav", "gun.wav", "copy.wav", "remaster.wav", "live.wav"].map(id);
+    let pl = lib.create_playlist("P", &[thief]).unwrap();
+    let found = |tracks: &[i64]| lib.already_in(pl, tracks).unwrap();
+    let of = |track: i64| AlreadyIn { track, present: thief };
+
+    assert_eq!(found(&[gun, live]), [], "another song, and a version of another length");
+    assert_eq!(found(&[gun, thief, thief]), [of(thief)], "each track once");
+    assert_eq!(found(&[remaster, gun, copy]), [of(remaster), of(copy)], "other copies: the same tags, the same audio");
+    // Checked in Insights as not the same: no longer a copy.
+    let marked = lib.dismiss_duplicates(&[thief, remaster]).unwrap();
+    assert_eq!(found(&[remaster, copy]), [of(copy)]);
+    lib.undismiss_duplicates(&marked).unwrap();
+    assert_eq!(found(&[remaster]), [of(remaster)]);
+
+    // Added all the same, then taken back: the new entry goes, not the one that was there.
+    let file = || std::fs::read_to_string(root.join("P.m3u8")).unwrap();
+    lib.add_to_playlist(pl, &[gun], None).unwrap();
+    let before = file();
+    let added = lib.add_to_playlist(pl, &[thief, gun], Some(2)).unwrap();
+    assert_eq!(added, [(2, "thief.wav"), (3, "gun.wav")].map(|(position, l)| EntryRef { position, location: l.into() }));
+    assert_ne!(file(), before);
+    lib.remove_from_playlist(pl, &added).unwrap();
+    assert_eq!(file(), before);
+}

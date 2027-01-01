@@ -69,9 +69,132 @@ pub(super) fn switch_row(title: &str, subtitle: &str, on: bool, f: impl Fn(bool)
     r
 }
 
+/// A list of choices, each one a value of a setting.
+fn choice_row<T: Copy + PartialEq + 'static>(title: &str, subtitle: &str, choices: &[(&str, T)], now: T, f: impl Fn(T) + 'static) -> adw::ComboRow {
+    let row = adw::ComboRow::new();
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+    row.set_model(Some(&gtk::StringList::new(&choices.iter().map(|c| c.0).collect::<Vec<_>>())));
+    row.set_selected(choices.iter().position(|c| c.1 == now).unwrap_or(0) as u32);
+    let values: Vec<T> = choices.iter().map(|c| c.1).collect();
+    row.connect_selected_notify(move |r| {
+        if let Some(v) = values.get(r.selected() as usize) {
+            f(*v);
+        }
+    });
+    row
+}
+
+/// The accent colour, the page headers and the background.
+fn appearance(app: &Rc<App>, s: &crate::settings::Settings) -> adw::PreferencesGroup {
+    use crate::settings::{AccentFrom, Background, HeaderTint};
+    let g = group("Appearance", None);
+    let change = {
+        let a = Rc::downgrade(app);
+        move |set: &dyn Fn(&mut crate::settings::Settings)| {
+            if let Some(app) = a.upgrade() {
+                set(&mut app.settings.borrow_mut());
+                app.save_settings();
+                app.apply_theme();
+            }
+        }
+    };
+    let colours = accent_colours(app, s, change.clone());
+    colours.set_visible(s.accent_from == AccentFrom::Chosen);
+    let desktop = if crate::theme::desktop_accent().is_some() { "" } else { ". This desktop doesn't share its accent colour: Vinile's blue stands in for it" };
+    let (c, shown) = (change.clone(), colours.clone());
+    g.add(&choice_row(
+        "Accent colour",
+        &format!("Play buttons, the playing track, likes and switches{desktop}"),
+        &[("From the artwork", AccentFrom::Artwork), ("From the desktop", AccentFrom::Desktop), ("My own", AccentFrom::Chosen)],
+        s.accent_from,
+        move |v| {
+            shown.set_visible(v == AccentFrom::Chosen);
+            c(&|s| s.accent_from = v);
+        },
+    ));
+    g.add(&colours);
+    let c = change.clone();
+    g.add(&choice_row(
+        "Page headers",
+        "The colour behind a page's title, and a hint of it in the player bar",
+        &[("From the artwork", HeaderTint::Artwork), ("Accent colour", HeaderTint::Accent), ("Neutral", HeaderTint::Neutral)],
+        s.header_tint,
+        move |v| c(&|s| s.header_tint = v),
+    ));
+    g.add(&choice_row(
+        "Background",
+        "Pure black turns pixels off on an OLED screen",
+        &[("Near-black", Background::NearBlack), ("Pure black", Background::Black), ("Dark grey", Background::Grey)],
+        s.background,
+        move |v| change(&|s| s.background = v),
+    ));
+    g
+}
+
+/// The colours to pick an accent from, and a button for any other.
+fn accent_colours(app: &Rc<App>, s: &crate::settings::Settings, change: impl Fn(&dyn Fn(&mut crate::settings::Settings)) + Clone + 'static) -> adw::PreferencesRow {
+    use crate::palette::{Palette, accent_of};
+    use crate::theme::{PRESETS, from_rgba, parse_hex, to_rgba};
+    let row = adw::PreferencesRow::new();
+    row.set_title("Your accent colour");
+    row.set_activatable(false);
+    let wrap = adw::WrapBox::new();
+    wrap.add_css_class("sn-swatches");
+    wrap.set_child_spacing(12);
+    wrap.set_line_spacing(12);
+    let now = parse_hex(&s.accent_color).unwrap_or(PRESETS[0].1);
+    let other = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().title("Accent colour").modal(true).with_alpha(false).build()));
+    other.set_rgba(&to_rgba(now));
+    other.set_valign(gtk::Align::Center);
+    other.set_tooltip_text(Some("Another colour (its lightness is adjusted, so text on it stays readable)"));
+    crate::a11y::name(&other, "Another colour");
+    let swatches: Rc<Vec<gtk::ToggleButton>> = Rc::new(
+        PRESETS
+            .iter()
+            .map(|&(name, c)| {
+                let b = gtk::ToggleButton::new();
+                b.add_css_class("sn-swatch");
+                b.add_css_class(&app.palettes.class_for(&Palette { tint: accent_of(c), accent: accent_of(c) }));
+                b.set_valign(gtk::Align::Center);
+                b.set_tooltip_text(Some(name));
+                crate::a11y::name(&b, name);
+                b.set_active(c == now);
+                b
+            })
+            .collect(),
+    );
+    for (i, b) in swatches.iter().enumerate() {
+        let (all, other) = (swatches.iter().map(|b| b.downgrade()).collect::<Vec<_>>(), other.downgrade());
+        // (The button's own change saves it, below.)
+        b.connect_clicked(move |_| {
+            for (k, b) in all.iter().enumerate() {
+                if let Some(b) = b.upgrade() {
+                    b.set_active(k == i);
+                }
+            }
+            if let Some(o) = other.upgrade() {
+                o.set_rgba(&to_rgba(PRESETS[i].1));
+            }
+        });
+        wrap.append(b);
+    }
+    other.connect_rgba_notify(move |o| {
+        let c = from_rgba(&o.rgba());
+        for (b, p) in swatches.iter().zip(PRESETS) {
+            b.set_active(p.1 == c);
+        }
+        change(&|s| s.accent_color = Palette::hex(c));
+    });
+    wrap.append(&other);
+    row.set_child(Some(&wrap));
+    row
+}
+
 fn general(app: &Rc<App>) -> gtk::Widget {
     let b = body();
     let s = app.settings.borrow().clone();
+    b.append(&appearance(app, &s));
     let g = group("Track lists", None);
     let a = Rc::downgrade(app);
     g.add(&switch_row("Compact rows", "Fit more tracks on screen (40 px rows instead of 48 px)", s.compact_rows, move |on| {
@@ -130,9 +253,30 @@ fn general(app: &Rc<App>) -> gtk::Widget {
             if let Some(app) = a.upgrade() {
                 app.settings.borrow_mut().keep_playing_on_close = on;
                 app.save_settings();
+                crate::tray::follow_settings(&app);
+                general_changed(&app);
             }
         },
     ));
+    let a = Rc::downgrade(app);
+    let what = "While it shows, closing the window never quits Vinile, also when paused: quit from the icon's menu";
+    // (Its state is known only while it is on.)
+    let missing = s.keep_playing_on_close && s.tray_icon && !crate::tray::shown(app);
+    let tray = switch_row(
+        "Show an icon in the tray",
+        if missing { "Your desktop shows no tray icons now (GNOME needs the AppIndicator extension)" } else { what },
+        s.tray_icon,
+        move |on| {
+            if let Some(app) = a.upgrade() {
+                app.settings.borrow_mut().tray_icon = on;
+                app.save_settings();
+                crate::tray::follow_settings(&app);
+                general_changed(&app);
+            }
+        },
+    );
+    tray.set_sensitive(s.keep_playing_on_close);
+    g.add(&tray);
     let a = Rc::downgrade(app);
     g.add(&switch_row("Notify when the track changes", "While Vinile's window isn't in front", s.notify_track_change, move |on| {
         if let Some(app) = a.upgrade() {

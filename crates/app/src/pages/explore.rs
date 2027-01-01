@@ -6,7 +6,7 @@ use adw::prelude::*;
 
 use crate::app::{App, Page};
 use crate::cards::CardKind;
-use crate::hero::{compact_hero, section_title};
+use crate::hero::{compact_hero, section_title, sticky};
 use crate::list::{Block, CardSection, PageList};
 use crate::mixes::MixKind;
 use crate::nav::Route;
@@ -52,6 +52,7 @@ pub fn build(app: &Rc<App>) -> Page {
     let art = set.mixes.iter().find(|m| m.kind == MixKind::Discovery).or(set.mixes.first()).and_then(|m| m.art.first());
     let meta = format!("{} · made from your library and what you play", plural(set.mixes.len(), "mix", "mixes"));
     pl.widget(compact_hero(app, "Explore", &meta, art, None));
+    pl.set_sticky(&sticky(app, "Explore", art, None));
     if !app.settings.borrow().analysis {
         pl.widget(analysis_hint(
             app,

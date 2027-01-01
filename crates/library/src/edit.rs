@@ -5,7 +5,7 @@
 //! refers to are found again by position and location line. The database mirror is updated
 //! right away; the watcher then sees an unchanged file and does nothing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use rusqlite::params;
@@ -13,12 +13,22 @@ use vinile_playlists::{Entry, EntryInfo, Playlist, location_for, write_atomic};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::Library;
+use crate::insights::COPY_MS;
+use crate::model::norm;
 
 /// An entry as the UI saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryRef {
     pub position: usize,
     pub location: String,
+}
+
+/// A track that a playlist has already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlreadyIn {
+    pub track: i64,
+    /// The one in the playlist: the same track, or another copy of the song.
+    pub present: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,14 +138,71 @@ impl Library {
         Ok(conn.query_row("SELECT id FROM playlists WHERE path = ?1", [&name], |r| r.get(0))?)
     }
 
-    /// Add tracks at `at` (entry index) or at the end.
-    pub fn add_to_playlist(&self, id: i64, tracks: &[i64], at: Option<usize>) -> anyhow::Result<()> {
+    /// Add tracks at `at` (entry index) or at the end. Returns the new entries, for Undo.
+    pub fn add_to_playlist(&self, id: i64, tracks: &[i64], at: Option<usize>) -> anyhow::Result<Vec<EntryRef>> {
+        let mut added = Vec::new();
         self.edit_file(id, |pl, dir| {
             let new = self.entries_for(pl, tracks, dir)?;
             let at = at.unwrap_or(pl.entries.len()).min(pl.entries.len());
+            added = new.iter().enumerate().map(|(i, e)| EntryRef { position: at + i, location: e.location.clone() }).collect();
             pl.entries.splice(at..at, new);
             Ok(())
-        })
+        })?;
+        Ok(added)
+    }
+
+    /// Which of `tracks` the playlist has already, each once and in the order given: the same
+    /// track, or another copy of the song, by the rule of Insights' "Probable duplicates" (the
+    /// same audio, or the same artist and title and about the same length). Copies that were
+    /// checked there and dismissed don't count.
+    pub fn already_in(&self, playlist: i64, tracks: &[i64]) -> anyhow::Result<Vec<AlreadyIn>> {
+        struct Song {
+            id: i64,
+            audio: Option<String>,
+            name: (String, String),
+            ms: i64,
+        }
+        let song = |r: &rusqlite::Row| {
+            Ok(Song { id: r.get(0)?, audio: r.get(1)?, name: (norm(&r.get::<_, String>(2)?), norm(&r.get::<_, String>(3)?)), ms: r.get(4)? })
+        };
+        const COLUMNS: &str = "t.id, t.audio_id, t.artist_display, t.title, t.duration_ms";
+        let c = self.reader()?;
+        let mut q = c.prepare(&format!(
+            "SELECT {COLUMNS} FROM playlist_entries e JOIN tracks t ON t.id = e.track_id
+             WHERE e.playlist_id = ?1 AND t.missing_since IS NULL ORDER BY e.position"
+        ))?;
+        let present: Vec<Song> = q.query_map([playlist], song)?.collect::<Result<_, _>>()?;
+        let ids: HashSet<i64> = present.iter().map(|s| s.id).collect();
+        let mut by_audio: HashMap<&str, Vec<&Song>> = HashMap::new();
+        let mut by_name: HashMap<&(String, String), Vec<&Song>> = HashMap::new();
+        for s in &present {
+            if let Some(a) = s.audio.as_deref() {
+                by_audio.entry(a).or_default().push(s);
+            }
+            if !s.name.1.is_empty() {
+                by_name.entry(&s.name).or_default().push(s);
+            }
+        }
+        let mut track = c.prepare(&format!("SELECT {COLUMNS} FROM tracks t WHERE t.id = ?1"))?;
+        let mut dismissed = c.prepare("SELECT EXISTS (SELECT 1 FROM duplicate_dismissals WHERE a = min(?1, ?2) AND b = max(?1, ?2))")?;
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for &id in tracks.iter().filter(|t| seen.insert(**t)) {
+            if ids.contains(&id) {
+                out.push(AlreadyIn { track: id, present: id });
+                continue;
+            }
+            let Ok(t) = track.query_row([id], song) else { continue };
+            let same_audio = t.audio.as_deref().and_then(|a| by_audio.get(a)).into_iter().flatten();
+            let same_name = by_name.get(&t.name).into_iter().flatten().filter(|s| (s.ms - t.ms).abs() <= COPY_MS);
+            for s in same_audio.chain(same_name) {
+                if !dismissed.query_row([id, s.id], |r| r.get::<_, bool>(0))? {
+                    out.push(AlreadyIn { track: id, present: s.id });
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Remove entries; returns them as they were (position and every line), for Undo.

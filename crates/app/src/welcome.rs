@@ -305,6 +305,7 @@ enum Pick {
 #[derive(Clone, Copy)]
 struct Choices {
     analysis: bool,
+    maest: bool,
     liked: bool,
     auto_backup: bool,
 }
@@ -616,7 +617,7 @@ fn choices(app: &Rc<App>, st: &Rc<State>, f: &Frame) {
     let liked_exists = app.settings.borrow().liked_playlist.is_none() && app.store().playlists.iter().any(|p| p.rel == liked_name);
     let c = st.choices.get().unwrap_or_else(|| {
         let s = app.settings.borrow();
-        Choices { analysis: s.analysis, liked: false, auto_backup: s.auto_backup }
+        Choices { analysis: s.analysis, maest: s.analysis_maest, liked: false, auto_backup: s.auto_backup }
     });
     st.choices.set(Some(c));
     let set = |change: fn(&mut Choices, bool)| {
@@ -636,9 +637,8 @@ fn choices(app: &Rc<App>, st: &Rc<State>, f: &Frame) {
     );
     let counts = app.lib.reader().ok().and_then(|c| vinile_library::Library::analysis_counts(&c, vinile_analysis::VERSION).ok()).unwrap_or_default();
     let download = format!(
-        "The first time, it downloads the analysis models from essentia.upf.edu ({:.0} MB, and {:.0} MB for MAEST, the finer similarity).",
-        vinile_analysis::models::total_size() as f64 / 1e6,
-        vinile_analysis::models::MAEST.size as f64 / 1e6
+        "The first time, it downloads the analysis models from essentia.upf.edu ({:.0} MB).",
+        vinile_analysis::models::total_size() as f64 / 1e6
     );
     let what = match (counts.done, counts.total) {
         (d, t) if t > 0 && d >= t => format!("All {} are analysed already (from your backup). New ones are analysed as they arrive.", plural(t, "track", "tracks")),
@@ -648,6 +648,24 @@ fn choices(app: &Rc<App>, st: &Rc<State>, f: &Frame) {
     let r = switch("Analyse my music", &what, c.analysis);
     r.connect_active_notify(set(|c, on| c.analysis = on));
     g.add(&r);
+    // The choice is easier once it runs, with the time left in view: say where that is.
+    let finer = switch(
+        "Finer similarity (MAEST)",
+        &format!(
+            "A larger model ({:.0} MB), slightly better at what sounds alike. It takes several times as long: hours, without a graphics card. Turn it off at any time in Settings → Analysis, where you see the time left. What is done is kept.",
+            vinile_analysis::models::MAEST.size as f64 / 1e6
+        ),
+        c.maest,
+    );
+    finer.set_visible(c.analysis);
+    finer.connect_active_notify(set(|c, on| c.maest = on));
+    let f2 = finer.downgrade();
+    r.connect_active_notify(move |r| {
+        if let Some(f) = f2.upgrade() {
+            f.set_visible(r.is_active());
+        }
+    });
+    g.add(&finer);
     f.body.append(&g);
 
     if liked_exists {
@@ -710,6 +728,7 @@ fn finish(app: &Rc<App>, choices: Option<Choices>) {
     if let Some(c) = choices {
         let mut s = app.settings.borrow_mut();
         s.analysis = c.analysis;
+        s.analysis_maest = c.maest;
         s.auto_backup = c.auto_backup;
     }
     // A restore here left analysis to this moment: start (or stop) it as the settings now say.

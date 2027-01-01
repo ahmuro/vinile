@@ -379,6 +379,8 @@ fn apply_settings(app: &Rc<App>, json: &[u8]) -> Vec<String> {
     *app.settings.borrow_mut() = s;
     app.save_settings();
     app.apply_compact();
+    app.apply_theme();
+    crate::tray::follow_settings(app);
     if rg != cur.replaygain {
         app.set_replaygain(rg);
     }

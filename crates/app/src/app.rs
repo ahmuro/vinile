@@ -25,12 +25,13 @@ use crate::player::PlayerUi;
 use crate::settings::{ReplayGain, Settings};
 use crate::store::{Rg, Store};
 
-/// A Play button that turns into Pause while its context plays.
+/// A Play button that turns into Pause while what it plays is playing.
 struct PlayButton {
     button: glib::WeakRef<gtk::Button>,
     icon: Option<glib::WeakRef<gtk::Image>>,
     label: Option<(glib::WeakRef<gtk::Label>, &'static str)>,
-    context: crate::hero::ContextFn,
+    /// What it plays is what the player has loaded (playing or paused).
+    loaded: Rc<dyn Fn(&App) -> bool>,
 }
 
 /// A built page.
@@ -296,6 +297,8 @@ impl App {
         });
         app.update_gain_values();
         app.apply_compact();
+        app.apply_theme();
+        crate::theme::follow_desktop(&app);
         // Wherever the keyboard takes the focus in a page, the sticky header mustn't cover it.
         // (Not when the focus moves for another reason, such as its row going away after a
         // click: the page stays where it was.)
@@ -1298,39 +1301,45 @@ impl App {
         self.player.get().is_some_and(|p| p.play_state() == vinile_playback::engine::PlayState::Playing)
     }
 
-    /// Play / Pause for a context's button: pauses or resumes when that context is loaded.
-    pub fn play_or_toggle(&self, action: &crate::hero::PlayAction) {
-        if self.playing_context().is_some_and(|c| c == (action.context)()) {
-            self.player().send(Command::PlayPause);
-        } else {
-            (action.play)(false);
-        }
+    /// The Play button of an album, a playlist, a page…: Pause while that context plays.
+    pub fn register_play_button(self: &Rc<Self>, button: &gtk::Button, action: &crate::hero::PlayAction, text: Option<&'static str>) {
+        let (context, play) = (action.context.clone(), action.play.clone());
+        self.watch_play_button(button, text, move |app| app.playing_context().is_some_and(|c| c == context()), move || play(false));
     }
 
-    pub fn register_play_button(self: &Rc<Self>, button: &gtk::Button, action: &crate::hero::PlayAction, text: Option<&'static str>) {
+    /// The Play button of one track: Pause while that track plays, from wherever it was started.
+    pub fn register_play_track(self: &Rc<Self>, button: &gtk::Button, id: i64, text: Option<&'static str>, play: impl Fn() + 'static) {
+        self.watch_play_button(button, text, move |app| app.now_playing() == Some(id), play);
+    }
+
+    /// Clicked, the button pauses or resumes what is `loaded`, or starts it with `play`.
+    fn watch_play_button(self: &Rc<Self>, button: &gtk::Button, text: Option<&'static str>, loaded: impl Fn(&App) -> bool + 'static, play: impl Fn() + 'static) {
         let inner = button.child().and_downcast::<gtk::Box>();
         let icon = inner.as_ref().and_then(|b| b.first_child()).and_downcast::<gtk::Image>();
         let label = inner.as_ref().and_then(|b| b.last_child()).and_downcast::<gtk::Label>();
-        let a = Rc::downgrade(self);
-        let act = action.clone();
+        let loaded: Rc<dyn Fn(&App) -> bool> = Rc::new(loaded);
+        let (a, l) = (Rc::downgrade(self), loaded.clone());
         button.connect_clicked(move |_| {
-            if let Some(app) = a.upgrade() {
-                app.play_or_toggle(&act);
+            let Some(app) = a.upgrade() else { return };
+            if l(&app) {
+                app.player().send(Command::PlayPause);
+            } else {
+                play();
             }
         });
         let pb = PlayButton {
             button: button.downgrade(),
             icon: icon.map(|i| i.downgrade()),
             label: label.zip(text).map(|(l, t)| (l.downgrade(), t)),
-            context: action.context.clone(),
+            loaded,
         };
-        self.update_play_button(&pb, self.playing_context().as_deref(), self.is_playing());
+        self.update_play_button(&pb, self.is_playing());
         self.play_buttons.borrow_mut().push(pb);
     }
 
-    fn update_play_button(&self, b: &PlayButton, ctx: Option<&str>, playing: bool) {
+    fn update_play_button(&self, b: &PlayButton, playing: bool) {
         let Some(button) = b.button.upgrade() else { return };
-        let active = playing && ctx.is_some_and(|c| c == (b.context)());
+        let active = playing && (b.loaded)(self);
         let icon = if active { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" };
         match b.icon.as_ref().and_then(|i| i.upgrade()) {
             Some(i) => i.set_icon_name(Some(icon)),
@@ -1348,7 +1357,11 @@ impl App {
         let (ctx, playing) = (self.playing_context(), self.is_playing());
         self.play_buttons.borrow_mut().retain(|b| b.button.upgrade().is_some());
         for b in self.play_buttons.borrow().iter() {
-            self.update_play_button(b, ctx.as_deref(), playing);
+            self.update_play_button(b, playing);
+        }
+        // The ones on rows and cards come and go with them.
+        if let Some(l) = self.page_list() {
+            l.refresh_play(self);
         }
         let shown = self.sidebar_playing.borrow().clone();
         let is_pl = |c: &Option<String>| c.as_deref().is_some_and(|c| c.starts_with("playlist:"));
@@ -1477,21 +1490,45 @@ impl App {
         self.add_ids_to_playlist(pid, &ids, at);
     }
 
+    /// Add tracks to a playlist, at entry `at` or at its end. When it has some of them already,
+    /// it asks first.
     pub fn add_ids_to_playlist(self: &Rc<Self>, pid: i64, ids: &[i64], at: Option<usize>) {
         if ids.is_empty() {
             return;
         }
+        let known = self.lib.already_in(pid, ids).unwrap_or_else(|e| {
+            tracing::warn!("could not look for tracks the playlist has already: {e:#}");
+            Vec::new()
+        });
+        if known.is_empty() {
+            self.add_to_playlist_now(pid, ids, at);
+        } else {
+            crate::dialogs::already_in_playlist(self, pid, ids, at, &known);
+        }
+    }
+
+    /// Add tracks to a playlist without asking.
+    pub fn add_to_playlist_now(self: &Rc<Self>, pid: i64, ids: &[i64], at: Option<usize>) {
         let title = self.playlist_title(pid);
         match self.lib.add_to_playlist(pid, ids, at) {
-            Ok(()) => {
-                // Only the playlist changed: the page stays as it is unless it shows that playlist.
-                self.reload_keep_page(Some(pid));
-                self.toast(&format!("Added {} to {title}", crate::widgets::plural(ids.len(), "track", "tracks")));
-                if self.liked_playlist() == Some(pid) {
-                    self.likes_from_playlist(false);
-                }
+            Ok(added) => {
+                self.playlist_edited(pid);
+                let text = format!("Added {} to {title}", crate::widgets::plural(added.len(), "track", "tracks"));
+                self.toast_undo(&text, move |app| match app.lib.remove_from_playlist(pid, &added) {
+                    Ok(_) => app.playlist_edited(pid),
+                    Err(e) => app.toast(&format!("Could not change {title}: {e}")),
+                });
             }
             Err(e) => self.toast(&format!("Could not change {title}: {e}")),
+        }
+    }
+
+    /// Only this playlist's entries changed: the page stays as it is unless it shows that
+    /// playlist, and the likes follow the Liked one.
+    fn playlist_edited(self: &Rc<Self>, pid: i64) {
+        self.reload_keep_page(Some(pid));
+        if self.liked_playlist() == Some(pid) {
+            self.likes_from_playlist(false);
         }
     }
 

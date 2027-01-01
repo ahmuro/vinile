@@ -44,6 +44,7 @@ License:        %{shrink:
     (MIT OR Apache-2.0) AND
     ((MIT OR Apache-2.0) AND Unicode-3.0) AND
     (MIT OR Apache-2.0 OR Zlib) AND
+    Unlicense AND
     (Unlicense OR MIT) AND
     Zlib AND
     (0BSD OR MIT OR Apache-2.0)

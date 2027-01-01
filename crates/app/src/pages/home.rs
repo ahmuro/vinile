@@ -9,7 +9,7 @@ use vinile_library::Library;
 
 use crate::app::{App, Page};
 use crate::cards::CardKind;
-use crate::hero::{compact_hero, section_title, section_title_more};
+use crate::hero::{compact_hero, section_title, section_title_more, sticky};
 use crate::list::{Block, CardSection, PageList};
 use crate::mixes::MixKind;
 use crate::nav::Route;
@@ -36,7 +36,9 @@ pub fn build(app: &Rc<App>) -> Page {
         plural(store.playlists.len(), "playlist", "playlists")
     );
     let art = store.tracks.iter().find_map(|t| t.art.as_ref());
-    pl.widget(compact_hero(app, greeting(), &meta, art, Some(super::play_fn(app, "library:tracks".into(), all))));
+    let play = super::play_fn(app, "library:tracks".into(), all);
+    pl.widget(compact_hero(app, greeting(), &meta, art, Some(play.clone())));
+    pl.set_sticky(&sticky(app, "Home", art, Some(play)));
 
     if store.tracks.is_empty() {
         let body = if app.scanning.get() {

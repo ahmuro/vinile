@@ -124,7 +124,7 @@ impl App {
             if add.is_empty() {
                 return;
             }
-            self.lib.add_to_playlist(pid, &add, None)
+            self.lib.add_to_playlist(pid, &add, None).map(|_| ())
         } else {
             let set: HashSet<i64> = ids.iter().copied().collect();
             let refs: Vec<EntryRef> = p

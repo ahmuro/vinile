@@ -68,6 +68,8 @@ pub struct MaestState {
     pub counts: AnalysisCounts,
     /// Tracks per minute lately.
     pub per_minute: Option<f64>,
+    /// Tracks per minute to expect, going by the first pass on this computer.
+    pub expected: Option<f64>,
     /// Fetching the model: bytes received, bytes in all.
     pub download: Option<(u64, u64)>,
     /// Why it can't go on this session (the model could not be fetched or loaded).
@@ -108,6 +110,29 @@ impl Default for AnalysisState {
     }
 }
 
+impl AnalysisState {
+    /// Minutes of MAEST work ahead, once there is something to go by: this pass's own speed, or
+    /// while the first pass runs, what that one's speed promises (a rough guess).
+    pub fn maest_minutes(&self) -> Option<f64> {
+        let (c, m) = (self.counts, self.maest.counts);
+        // Every track the first pass can read gets its turn.
+        let left = c.total.saturating_sub(c.failed).max(m.total).saturating_sub(m.done + m.failed);
+        let rate = if self.maest.running { self.maest.per_minute.or(self.maest.expected) } else { self.maest.expected };
+        rate.filter(|r| *r > 0.0 && left > 0).map(|r| left as f64 / r)
+    }
+}
+
+/// How much longer MAEST takes for a track than the first pass, measured (docs/design.md): with
+/// the work on the graphics card, and on one processor thread.
+const MAEST_COST_CARD: f64 = 6.0;
+const MAEST_COST_THREAD: f64 = 12.0;
+
+/// MAEST's tracks per minute to expect when the first pass does `per_minute`, on the card or on
+/// `threads` of the processor (MAEST uses only some of them).
+fn expected_maest(per_minute: f64, on_card: bool, threads: usize) -> f64 {
+    if on_card { per_minute / MAEST_COST_CARD } else { per_minute / threads.max(1) as f64 * maest_cpu_slots(threads) as f64 / MAEST_COST_THREAD }
+}
+
 /// The graphics card is started only for this many tracks to analyse or more; a few new files
 /// are done on the processor before it would be ready. (For MAEST any track is worth it.)
 const GPU_MIN_BACKLOG: usize = 20;
@@ -141,6 +166,8 @@ pub enum Job {
     Gpu(bool),
     /// Whether to do the MAEST pass.
     Maest(bool),
+    /// Delete MAEST's model (while its pass is off). Its results stay.
+    DeleteMaest,
     Pause(bool),
     /// The library changed: look for files to analyse.
     Rescan,
@@ -308,9 +335,10 @@ enum WorkerMsg {
     Finished { ok: bool, maest: bool },
     /// MAEST could not be loaded: why.
     MaestUnavailable(String),
-    /// The MAEST model download: progress (bytes so far, in all), then how it ended.
+    /// The MAEST model download: progress (bytes so far, in all), then how it ended: the model
+    /// is there, it was told to stop (`false`), or why it failed.
     MaestProgress(u64, u64),
-    MaestDownloaded(Result<(), String>),
+    MaestDownloaded(Result<bool, String>),
     Exited(usize),
     /// The graphics card is started and checked, or why not.
     /// The card, and why it can't run MAEST if it was asked to and can't.
@@ -345,6 +373,8 @@ fn worker(n: usize, shared: Arc<Shared>, analyzer: Arc<Analyzer>, lib: Arc<Libra
         // only: it is marked below and not tried again, and this worker goes on.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if maest {
+                // (One track can take most of a minute on the processor: turned off, it stops.)
+                let stop = || stop() || !shared.maest_on.load(Ordering::Relaxed);
                 analyzer.analyze_maest(&job.path, &stop, gpu.as_deref()).map(|m| {
                     if let Err(e) = lib.save_maest(&job.audio_id, maest::VERSION, m.seconds, Ok(&m.embedding)) {
                         tracing::warn!("could not save MAEST: {e:#}");
@@ -369,7 +399,10 @@ fn worker(n: usize, shared: Arc<Shared>, analyzer: Arc<Analyzer>, lib: Arc<Libra
                 let _ = tx.send(WorkerMsg::Finished { ok: true, maest });
             }
             Err(e) if e.is::<Cancelled>() => {
-                queue.lock().unwrap().push_front(job);
+                // (MAEST turned off: its queue was emptied, and turning it on looks again.)
+                if !maest || shared.maest_on.load(Ordering::Relaxed) {
+                    queue.lock().unwrap().push_front(job);
+                }
                 break;
             }
             Err(e) if e.is::<ModelUnavailable>() => {
@@ -431,6 +464,8 @@ struct Coordinator {
     /// Its model is here and checked.
     maest_ready: bool,
     maest_downloading: bool,
+    /// Tells the download in progress to stop.
+    maest_stop_download: Arc<AtomicBool>,
     /// Finish times of recent MAEST tracks.
     maest_finished: VecDeque<Instant>,
     /// Look for tracks waiting for MAEST (when its queue runs dry).
@@ -478,6 +513,7 @@ impl Coordinator {
             maest_wanted: maest,
             maest_ready: false,
             maest_downloading: false,
+            maest_stop_download: Arc::default(),
             maest_finished: VecDeque::new(),
             need_maest_scan: true,
             since_snapshot: 0,
@@ -596,6 +632,7 @@ impl Coordinator {
                     self.shared.paused.store(false, Ordering::Relaxed);
                     self.shared.queue.lock().unwrap().clear();
                     self.shared.maest_queue.lock().unwrap().clear();
+                    self.stop_maest_download();
                     self.state.phase = Phase::Off;
                 }
                 self.state.maest.error = None;
@@ -628,10 +665,22 @@ impl Coordinator {
                 if !on {
                     self.shared.maest_queue.lock().unwrap().clear();
                     self.shared.maest_on.store(false, Ordering::Relaxed);
+                    self.stop_maest_download();
                 }
                 self.count();
                 // Similarity follows at once (back to EffNet, or MAEST if it is all there).
                 self.snapshot();
+                self.publish();
+            }
+            Job::DeleteMaest => {
+                if !self.maest_wanted {
+                    self.maest_ready = false;
+                    let file = models_dir(&self.lib).join(models::MAEST.file);
+                    match std::fs::remove_file(&file) {
+                        Ok(()) => tracing::info!("deleted {}", file.display()),
+                        Err(e) => tracing::warn!("could not delete {}: {e}", file.display()),
+                    }
+                }
                 self.publish();
             }
             Job::Pause(p) if self.enabled => {
@@ -682,17 +731,21 @@ impl Coordinator {
                 }
                 WorkerMsg::MaestUnavailable(why) => self.maest_unavailable(why),
                 WorkerMsg::MaestProgress(got, total) => {
-                    self.state.maest.download = Some((got, total));
-                    self.publish();
+                    if !self.maest_stop_download.load(Ordering::Relaxed) {
+                        self.state.maest.download = Some((got, total));
+                        self.publish();
+                    }
                 }
                 WorkerMsg::MaestDownloaded(r) => {
                     self.maest_downloading = false;
                     self.state.maest.download = None;
                     match r {
-                        Ok(()) => {
+                        Ok(true) => {
                             self.maest_ready = true;
                             self.need_maest_scan = true;
                         }
+                        // Turned off meanwhile. (On again already: `fetch_maest` starts over.)
+                        Ok(false) => tracing::info!("MAEST was turned off: its download stopped"),
                         Err(why) => self.maest_unavailable(why),
                     }
                     self.publish();
@@ -744,6 +797,13 @@ impl Coordinator {
         }
         self.state.per_minute = rate(&mut self.finished);
         self.state.maest.per_minute = rate(&mut self.maest_finished);
+        // (Not once the first pass is over: its speed is no longer measured.)
+        if let (Some(r), false) = (self.state.per_minute, self.state.maest.running) {
+            // While the card is on its way, or when it can't run MAEST, this speed says nothing.
+            let card = self.shared.gpu.read().unwrap().is_some();
+            let tells = !self.gpu_starting && !(card && self.gpu_no_maest);
+            self.state.maest.expected = tells.then(|| expected_maest(r, card, self.threads()));
+        }
         self.count();
         // The first results quickly (radio becomes usable), then once a minute.
         let first = self.state.counts.done <= 12 && self.since_snapshot >= 4;
@@ -977,7 +1037,8 @@ impl Coordinator {
         self.maest_downloading = true;
         self.state.maest.download = Some((0, models::MAEST.size));
         self.publish();
-        let tx = self.done_tx.clone();
+        self.maest_stop_download = Arc::default();
+        let (tx, stop) = (self.done_tx.clone(), self.maest_stop_download.clone());
         let spawned = std::thread::Builder::new().name("vinile-maest-download".into()).spawn(move || {
             set_idle_priority();
             let http = Http::new();
@@ -988,12 +1049,25 @@ impl Coordinator {
                         last = got;
                         let _ = tx.send(WorkerMsg::MaestProgress(got, models::MAEST.size));
                     }
+                    !stop.load(Ordering::Relaxed)
                 })
             });
-            let _ = tx.send(WorkerMsg::MaestDownloaded(r.map_err(|e| format!("could not download MAEST: {e:#}"))));
+            let _ = tx.send(WorkerMsg::MaestDownloaded(match r {
+                Ok(()) => Ok(true),
+                Err(_) if stop.load(Ordering::Relaxed) => Ok(false),
+                Err(e) => Err(format!("could not download MAEST: {e:#}")),
+            }));
         });
         if spawned.is_err() {
             self.maest_downloading = false;
+        }
+    }
+
+    /// Turned off while the model is on its way: no more of it.
+    fn stop_maest_download(&mut self) {
+        if self.maest_downloading {
+            self.maest_stop_download.store(true, Ordering::Relaxed);
+            self.state.maest.download = None;
         }
     }
 
@@ -1021,6 +1095,7 @@ impl Coordinator {
                     self.state.phase = Phase::Downloading(before + got, total);
                     let _ = self.tx.send(Event::State(Box::new(self.state.clone())));
                 }
+                true
             })?;
             before += m.size;
         }
@@ -1029,7 +1104,8 @@ impl Coordinator {
 }
 
 /// Fetch one model into `dir`, checked against its SHA-256 before it is put in place.
-fn download_model(http: &Http, dir: &Path, m: &models::ModelFile, progress: &mut dyn FnMut(u64)) -> anyhow::Result<()> {
+/// `progress` answers whether to go on.
+fn download_model(http: &Http, dir: &Path, m: &models::ModelFile, progress: &mut dyn FnMut(u64) -> bool) -> anyhow::Result<()> {
     let part = dir.join(format!("{}.part", m.file));
     tracing::info!("downloading {}", m.url);
     let r = http.download(m.url, &part, m.size + 1024, progress);
@@ -1085,6 +1161,33 @@ fn maest_reference(model: &Path, cache: &Path) -> anyhow::Result<Vec<f32>> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The speeds measured for docs/design.md (2,821 tracks), which the guess should land near.
+    #[test]
+    fn the_time_for_maest_is_guessed_from_the_first_pass() {
+        let n = 2821.0;
+        let hours = n / expected_maest(n / 28.0, false, 6) / 60.0;
+        assert!((9.0..13.0).contains(&hours), "about 11 h on 6 threads, not {hours:.1}");
+        let minutes = n / expected_maest(n / 4.5, true, 6);
+        assert!((22.0..33.0).contains(&minutes), "27 min on the card, not {minutes:.0}");
+
+        let counts = |total, done, failed| AnalysisCounts { total, done, failed };
+        let mut st = AnalysisState { counts: counts(1000, 200, 10), ..AnalysisState::default() };
+        st.maest.counts = counts(200, 90, 0);
+        assert_eq!(st.maest_minutes(), None, "nothing to go by yet");
+        // During the first pass: every readable track, not only those analysed so far.
+        st.maest.expected = Some(10.0);
+        assert_eq!(st.maest_minutes(), Some(90.0));
+        // In its own pass: its own speed, as soon as there is one.
+        st.maest.running = true;
+        assert_eq!(st.maest_minutes(), Some(90.0));
+        st.maest.per_minute = Some(30.0);
+        assert_eq!(st.maest_minutes(), Some(30.0));
+        st.maest.counts = counts(990, 980, 10);
+        assert_eq!(st.maest_minutes(), None, "done");
+    }
+
     #[test]
     fn the_helper_is_found_next_to_the_program_or_where_a_package_puts_it() {
         let root = std::env::temp_dir().join(format!("vinile-helper-test-{}", std::process::id()));

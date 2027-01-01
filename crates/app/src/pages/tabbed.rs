@@ -1,6 +1,7 @@
 //! A page with a title, tabs under it, and the tab's contents (Settings, Insights). Once the
 //! title has scrolled away, a bar at the top keeps the title and the tabs in reach, and the
-//! window can be dragged from it, as from the title.
+//! window can be dragged from it, as from the title. Home, Recents and Explore use the
+//! bar without tabs (Recents with its filters).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -32,9 +33,6 @@ impl TabBar {
     }
 }
 
-/// How far down the bar appears (as on the other pages).
-const BAR_AFTER: f64 = 220.0;
-
 /// What the page is: its route, title, the line under it, its tabs and the one to show.
 pub struct Spec<'a> {
     pub route: Route,
@@ -55,7 +53,7 @@ pub fn build(
     let Spec { route, title, meta, tabs: names, current } = spec;
     let pl = PageList::new(app);
     pl.widget(compact_hero(app, title, meta, None, None));
-    let rows = [row(names), row(names)];
+    let rows = [chips(names), chips(names)];
     let bar = Rc::new(TabBar { buttons: (0..names.len()).map(|i| [rows[0].1[i].downgrade(), rows[1].1[i].downgrade()]).collect() });
     let shown: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
     let body = Rc::new(body);
@@ -72,12 +70,7 @@ pub fn build(
                 b.set_active(true);
             }
             // Picked in the bar, far down a long tab: the new one starts at its top.
-            let adj = pl.scroller.vadjustment();
-            let back_to_top = adj.value() > BAR_AFTER;
-            pl.replace_tail(2, vec![Block::Widget(body(&app, &bar, i))]);
-            if back_to_top {
-                glib::idle_add_local_once(move || adj.set_value(0.0));
-            }
+            replace_from_top(&pl, vec![Block::Widget(body(&app, &bar, i))]);
         })
     };
     for (_, buttons) in &rows {
@@ -94,24 +87,38 @@ pub fn build(
     let [(in_page, _), (in_bar, _)] = rows;
     in_page.add_css_class("sn-filterbar");
     pl.widget(in_page);
-
-    let sticky = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    sticky.add_css_class("sn-sticky");
-    let t = crate::widgets::ellipsized(title, "sn-sticky-title");
-    sticky.append(&t);
-    in_bar.set_valign(gtk::Align::Center);
-    in_bar.set_hexpand(true);
-    sticky.append(&in_bar);
-    let handle = gtk::WindowHandle::new();
-    handle.set_child(Some(&sticky));
-    pl.set_sticky(&handle);
+    pl.set_sticky(&sticky_bar(title, &in_bar));
 
     show(current);
     Page::of_list(route, pl, None)
 }
 
-/// A row of tab buttons, one chosen at a time.
-fn row(names: &[&str]) -> (gtk::Box, Vec<gtk::ToggleButton>) {
+/// The bar at the top once the title has scrolled away: the title and the page's buttons.
+pub fn sticky_bar(title: &str, buttons: &gtk::Box) -> gtk::Widget {
+    let sticky = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    sticky.add_css_class("sn-sticky");
+    sticky.append(&crate::widgets::ellipsized(title, "sn-sticky-title"));
+    buttons.set_valign(gtk::Align::Center);
+    buttons.set_hexpand(true);
+    sticky.append(buttons);
+    let handle = gtk::WindowHandle::new();
+    handle.set_child(Some(&sticky));
+    handle.upcast()
+}
+
+/// Put `blocks` under the title and the buttons. Chosen in the bar, far down the page: the new
+/// contents start at their top.
+pub fn replace_from_top(pl: &PageList, blocks: Vec<Block>) {
+    let back_to_top = pl.past_header();
+    pl.replace_tail(2, blocks);
+    if back_to_top {
+        let adj = pl.scroller.vadjustment();
+        glib::idle_add_local_once(move || adj.set_value(0.0));
+    }
+}
+
+/// A row of buttons, one chosen at a time.
+pub fn chips(names: &[&str]) -> (gtk::Box, Vec<gtk::ToggleButton>) {
     let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
     for name in names {

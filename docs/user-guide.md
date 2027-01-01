@@ -26,7 +26,7 @@ The first time, Vinile opens on a **Welcome** page with three short steps. **Ski
 
 1. **Music folder.** The folder your desktop calls *Music* (`XDG_MUSIC_DIR`), with how many tracks it holds, or **Choose another…**. Vinile only reads your music; the only files it writes in that folder are playlists.
 2. **Your history.** Vinile reads your music, showing how far it has got. Coming from another computer? **Choose…** a Vinile backup (made in Settings → Backup there). Once your music is read, it shows what the backup holds and how much of it matches your library. Pick what to bring back (its settings, its audio analysis, playlists missing from your folder), then **Restore**. Or **Continue** to start fresh.
-3. **Choices.** Audio analysis: on if your backup had it on, marked done for the tracks your backup brought analysis for, and with its download sizes otherwise. **Keep Liked.m3u8 in step with your likes**, if that playlist is in your music folder. **Back up every week.** And a reminder that scrobbling sign-ins stay on the computer they were made on: sign in again in Settings → Online.
+3. **Choices.** Audio analysis: on if your backup had it on, marked done for the tracks your backup brought analysis for, and with its download size otherwise. Turning it on shows **Finer similarity (MAEST)**: on unless you turn it off, and you can also turn it off later, once you see how long it takes on your computer. **Keep Liked.m3u8 in step with your likes**, if that playlist is in your music folder. **Back up every week.** And a reminder that scrobbling sign-ins stay on the computer they were made on: sign in again in Settings → Online.
 
 **Done** opens Home. If you close Vinile before finishing, the Welcome page comes back at the next start (from step 2). Analysis and the weekly backups start only once it's done.
 
@@ -37,13 +37,13 @@ The first scan reads every file's tags and covers in the background (a library o
 ## The window
 
 - **Sidebar** (left): Back and Forward, then **Home**, **Search**, **Recents**, **Insights** and **Settings**. Under LIBRARY: **Tracks**, **Albums**, **Artists**, **Genres** and **Explore**. Under PLAYLISTS: your playlists, with buttons to sort them and to make a new one.
-- **The page** (middle). Pages start with a header (the *hero*). Once you scroll past it, a slim bar keeps the title and its main buttons at the top, and you can drag the window from it. Long pages get a button back to the top.
+- **The page** (middle). Pages start with a header (the *hero*). Once you scroll past it, a slim bar keeps the title and its main buttons at the top (on Recents, its filters). You can drag the window from either. Long pages get a button back to the top.
 - **The player bar** (bottom). It shows the cover, the title and artist, and a line with the format and the bit-perfect indicator. A title too long for its space waits a moment, then scrolls slowly round in a loop until its start is back in place. Next to the title are the heart (like) and **⋮** (the track's menu). In the middle are shuffle, previous, play/pause, next and repeat, with the progress bar. On the right are the lyrics, queue and track-info panels, and the device volume.
 - **The right panel** opens for Info, Lyrics (both at once, with a split you can drag) or the Queue.
 
 Every track list works the same way:
 - Click selects, Ctrl and Shift extend the selection, and a double-click plays.
-- The cover's hover button also plays.
+- The cover's hover button also plays, and pauses the track that is playing.
 - Right-click (or ⋮) opens the track menu.
 - The **filter** under the header (Ctrl+F) filters only that page.
 - Click a column header to sort: ascending, then descending, then the list's own order. Once a list is sorted, a chip beside the filter ("Playlist order", "Album order"…) puts it back.
@@ -56,7 +56,7 @@ Every track list works the same way:
   - Made for you: Discovery, daily mixes, forgotten favourites.
   - Recently played, moods, your playlists, most played, liked tracks, genre mixes, decades, and recently added.
   - Rows of mixes have **Show all**, which opens Explore.
-- **Search** (Ctrl+K): a top result, then tracks, artists, albums, playlists and genres, as you type. It ignores case and accents and transliterates other scripts: "bjork" finds Björk, "toska" finds Тоска. A typo still finds close matches.
+- **Search** (Ctrl+K): a top result (its Play button pauses it once it plays), then tracks, artists, albums, playlists and genres, as you type. It ignores case and accents and transliterates other scripts: "bjork" finds Björk, "toska" finds Тоска. A typo still finds close matches.
 - **Recents:** your listening day by day: what you played from (albums, playlists, artists, genres) and the tracks. Chips filter by kind.
 - **Tracks, Albums, Artists, Genres:**
   - Tracks has a **Liked** chip.
@@ -96,6 +96,8 @@ Vinile restores the queue at start-up, paused at the same track and second.
 - Open Vinile again, or use your desktop's media controls, to bring the window back. Their Quit button quits for good.
 - Vinile quits by itself once the queue ends.
 
+**The tray icon** comes with it, on desktops that have a tray: Plasma and others, and GNOME with the AppIndicator extension. Its menu shows what plays and has Play/Pause, Previous, Next, Show Vinile and Quit; a click on the icon brings the window back where the desktop allows it (GNOME opens the menu), and a middle click plays or pauses. While the icon shows, closing the window always leaves Vinile open, also when paused or when the queue ends: quit from the icon's menu. If the icon goes away while the window is closed, the window comes back. To do without it, turn off **Show an icon in the tray**, under Keep playing.
+
 There is only ever one Vinile: opening it while it runs brings its window forward. While music plays, Vinile keeps the computer from suspending on its own; the screen can still lock.
 
 **Notify when the track changes** (Settings → General, off by default) shows the new track with its cover, but only while Vinile's window isn't in front.
@@ -129,7 +131,8 @@ For MP3 and AAC, "bit-perfect" means the decoder's output reaches the device una
 
 **Playlists** are your `.m3u8` files in the music folder:
 - **New:** the + next to PLAYLISTS, or **Add to playlist → New playlist…** in any track menu.
-- **Add tracks:** **Add to playlist ▸** in the track menu, or drag tracks onto a playlist in the sidebar, onto a playlist page, or between rows to insert them there.
+- **Add tracks:** **Add to playlist ▸** in the track menu, or drag tracks onto a playlist in the sidebar, onto a playlist page, or between rows to insert them there. A note offers **Undo**.
+- **Already there?** If the playlist has one of the tracks, Vinile asks before adding: add it anyway, or not. With several tracks it says how many are there already, and you can add all of them or only the new ones. Another copy of the same song counts too: the same audio in another file, or the same artist and title with the same length (within 2 s), unless you marked the two as not duplicates in Insights.
 - **Reorder:** drag rows on the playlist page.
 - **Remove:** **Remove from playlist** in the track menu. A note offers **Undo**, which puts every line back exactly as it was.
 - **Rename…**, **Change cover…** (your own picture, kept in Vinile's data folder) or **Use the track covers**, and **Delete playlist…**, from the playlist's menu. Deleting moves the file to the trash after asking.
@@ -174,6 +177,8 @@ Analysis is **off until you turn it on** (Settings → Analysis → **Analyse my
 - **What it downloads:** the analysis models from Essentia (22 MB, each checked before use).
 - **The first pass** analyses every track in the background at idle priority. On a fast processor with six threads, 3,000 tracks take about half an hour; with the graphics card, a few minutes.
 - **Finer similarity (MAEST),** on by default, adds a second pass with a larger model (348 MB) for better "sounds like" results. It needs the graphics card to be quick; on the processor alone a large library takes many hours, in the background.
+  - **How long?** While the first pass runs, Settings → Analysis gives a rough time for the second one on your computer, and then the time it has left.
+  - **Turn it off at any moment** with its switch: the track in progress and a download under way stop, what is done is kept, and "sounds like" uses the basic models at once. **Delete MAEST** then frees its 348 MB; turning it on again downloads it again and carries on where it was.
 - **Using the graphics card** (on by default) needs the `vinile-gpu` helper and a Vulkan card. It's only used when it gives the same results as the processor, and anything it can't do falls back to the processor, with the reason shown.
 - **Settings:** the number of background threads ("Automatic" is half the cores, at most 6), Pause and Resume, the list of files that couldn't be analysed, and **Analyse everything again**.
 - **Results follow the audio,** not the file name or tags, so re-tagging or renaming never re-analyses.
@@ -324,7 +329,10 @@ Everything a click does has a key:
 
 Once you scroll down, a bar keeps the tabs at the top.
 
-- **General:** Compact rows (40 px instead of 48); extra columns (Plays, Last played, Date added, Quality); how often Discovery changes (every Monday or every day); Keep playing when the window is closed and Notify when the track changes; the keyboard shortcuts, and shortcuts in any app; **About**: the version and the commit it was built from, with a button to copy them (`vinile --version` prints the same).
+- **General:** Appearance (below); Compact rows (40 px instead of 48); extra columns (Plays, Last played, Date added, Quality); how often Discovery changes (every Monday or every day); Keep playing when the window is closed, with its tray icon, and Notify when the track changes; the keyboard shortcuts, and shortcuts in any app; **About**: the version and the commit it was built from, with a button to copy them (`vinile --version` prints the same).
+  - **Accent colour** (Play, the progress bar, the active row): from the artwork of what plays (as Vinile always did), your desktop's accent colour, or one you choose, from ten presets or any other. A colour too dark or too pale to read keeps its hue and is made lighter or darker.
+  - **Page headers:** in the artwork's colours, in the accent colour, or neutral.
+  - **Background:** near black, pure black (for OLED screens) or dark grey.
 - **Playback:** output device and Pause when the device goes away; bit-perfect status with its reasons; ReplayGain (Off, Track gain, Album gain) and how many tracks have the tags; **Autoplay**.
 - **Library:**
   - The music folder (applies after a restart).

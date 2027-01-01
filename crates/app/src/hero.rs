@@ -87,13 +87,13 @@ fn actions(app: &Rc<App>, on_play: Option<PlayAction>, more: Option<MoreFn>, ext
 pub fn hero(app: &Rc<App>, spec: HeroSpec) -> gtk::Widget {
     let overlay = gtk::Overlay::new();
     if let Some(a) = spec.bg {
-        overlay.add_css_class(&app.palettes.class_for(&a.palette));
+        overlay.add_css_class(&app.palettes.header_class(&a.palette));
     }
     let bg = gtk::Overlay::new();
     match (&spec.banner, spec.bg) {
         (Some(t), _) => bg.set_child(Some(&crate::backdrop::Backdrop::new(t, 0.7))),
-        (None, Some(a)) => bg.set_child(Some(&crate::backdrop::Backdrop::new(&a.blurred(), 0.55))),
-        (None, None) => bg.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0))),
+        (None, Some(a)) if app.palettes.theme().artwork_headers() => bg.set_child(Some(&crate::backdrop::Backdrop::new(&a.blurred(), 0.55))),
+        (None, _) => bg.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0))),
     }
     let tint = gtk::Box::new(gtk::Orientation::Vertical, 0);
     tint.add_css_class("sn-hero-tint");
@@ -127,7 +127,7 @@ pub fn hero(app: &Rc<App>, spec: HeroSpec) -> gtk::Widget {
 pub fn compact_hero(app: &Rc<App>, title: &str, meta: &str, art: Option<&Art>, on_play: Option<PlayAction>) -> gtk::Widget {
     let overlay = gtk::Overlay::new();
     if let Some(a) = art {
-        overlay.add_css_class(&app.palettes.class_for(&a.palette));
+        overlay.add_css_class(&app.palettes.header_class(&a.palette));
     }
     let tint = gtk::Box::new(gtk::Orientation::Vertical, 0);
     tint.add_css_class("sn-hero-tint");
@@ -156,7 +156,7 @@ pub fn sticky(app: &Rc<App>, title: &str, art: Option<&Art>, on_play: Option<Pla
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     b.add_css_class("sn-sticky");
     if let Some(a) = art {
-        b.add_css_class(&app.palettes.class_for(&a.palette));
+        b.add_css_class(&app.palettes.header_class(&a.palette));
     }
     if let Some(pa) = on_play {
         let play = gtk::Button::from_icon_name("media-playback-start-symbolic");

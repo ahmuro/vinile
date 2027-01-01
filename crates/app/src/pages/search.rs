@@ -161,12 +161,12 @@ fn top_result(app: &Rc<App>, top: Top) -> gtk::Widget {
     let playb = crate::widgets::text_button("media-playback-start-symbolic", "Play", "sn-primary");
     playb.set_halign(gtk::Align::Start);
     playb.set_margin_top(8);
-    let a = Rc::downgrade(app);
-    playb.connect_clicked(move |_| {
-        if let Some(app) = a.upgrade() {
-            app.play(&play.0, &play.1, 0, false);
-        }
-    });
+    let action = super::play_fn(app, play.0, play.1);
+    match top {
+        // Every track found plays as "search", so its button goes by the track itself.
+        Top::Track(t) => app.register_play_track(&playb, store.tracks[t].id, Some("Play"), move || (action.play)(false)),
+        _ => app.register_play_button(&playb, &action, Some("Play")),
+    }
     text.append(&playb);
     b.append(&text);
     if let Some(r) = route {

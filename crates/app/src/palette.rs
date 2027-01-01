@@ -68,6 +68,20 @@ pub fn extract(img: &RgbImage) -> Palette {
     Palette { tint, accent }
 }
 
+/// A colour from elsewhere (picked by hand, the desktop's) as an accent: its hue, and its
+/// lightness and strength as far as dark text on it, and the colour itself as text on the
+/// background, stay easy to read.
+pub fn accent_of(c: [u8; 3]) -> [u8; 3] {
+    let [l, a, b] = srgb_to_oklab(c);
+    oklch_to_srgb(l.clamp(0.74, 0.92), a.hypot(b).min(0.19), b.atan2(a))
+}
+
+/// The dark header tint that goes with a colour.
+pub fn tint_of(c: [u8; 3]) -> [u8; 3] {
+    let [_, a, b] = srgb_to_oklab(c);
+    oklch_to_srgb(0.36, a.hypot(b).min(0.11), b.atan2(a))
+}
+
 fn score(c: &[f32; 3], count: usize, total: f32) -> f32 {
     let chroma = (c[1] * c[1] + c[2] * c[2]).sqrt();
     let l = c[0];

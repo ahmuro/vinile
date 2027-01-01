@@ -87,7 +87,7 @@ The app reads real things: the music folder, the keyring, the sound server. Foll
 7. **Reading the real database:** copy it with SQLite's backup API from a read-only URI (`file:…/library.db?mode=ro`) into a temporary folder. Work on the copy, then delete it.
 8. **Device volume:** only touch it with nothing playing, and put back the exact value it had.
 
-Only the Vinile you listen with (no `--data-dir`, no `--output-target`, no developer option) is single instance and offers itself to the desktop. Every other run is a separate program beside it (GApplication's `NON_UNIQUE`) that leaves your desktop alone: no MPRIS (so it never takes the media keys), no notifications, no shortcuts in any app. To check single instance, use `--unique-as <id>` with an id of its own.
+Only the Vinile you listen with (no `--data-dir`, no `--output-target`, no developer option) is single instance and offers itself to the desktop. Every other run is a separate program beside it (GApplication's `NON_UNIQUE`) that leaves your desktop alone: no MPRIS (so it never takes the media keys), no notifications, no shortcuts in any app, no tray icon (unless `--tray` asks for it). To check single instance, use `--unique-as <id>` with an id of its own.
 
 Shortcuts in any app and notifications need the launcher entry (`io.github.ahmuro.Vinile.desktop`) installed: the portal refuses an app id it can't find ("App info not found", then "An app id is required"), and GNOME Shell drops notifications from apps it doesn't know. So they only work in an installed Vinile.
 
@@ -119,8 +119,8 @@ All options except `--music` and `--version` are for development. Options that n
 | `--screenshot <png>` | Save a screenshot after `--screenshot-delay` ms (default 1200), then quit |
 | `--frames <N>` | Also save the next N painted frames (`<png>-fK.png`), to catch blinks and jumps |
 | `--reload-after <ms>` | Rebuild the library snapshot this long after the page opened (what an edit does) |
-| `--click <label or tooltip>` | Press that button 800 ms after the page opens; `--click-twice` presses it again 800 ms later |
-| `--dialog <kind>` | `new-playlist`, `delete-playlist`, `menu`, `menu-sub` (the track menu, with its Add to playlist submenu), `popover`, `popover-sub` (the menu a `--click` opened) |
+| `--click <label or tooltip>` | Press that button, or flip the switch with that title, 800 ms after the page opens; `--click-twice` presses it again 800 ms later |
+| `--dialog <kind>` | `new-playlist`, `delete-playlist`, `already-there` (adding tracks the first playlist has), `menu`, `menu-sub` (the track menu, with its Add to playlist submenu), `popover`, `popover-sub` (the menu a `--click` opened) |
 | `--autoplay` | Play the first playlist (or all tracks) |
 | `--radio <spec>` | Start a radio once analysis is loaded: `track:<title>`, `album:…`, `artist:…`, `genre:…`, `playlist:…`, `mood:<id>` |
 | `--cover <album> [--cover-back]` | Play an album and open the cover view, optionally turned over |
@@ -130,6 +130,7 @@ All options except `--music` and `--version` are for development. Options that n
 | `--unique-as <id>` | Run as a single instance under this app id: a second start with the same id only brings the first one's window back |
 | `--keywalk <n>` | Press Tab (Shift+Tab with `--keywalk-back`) `n` times (one press every 40 ms, a second after the page opened) and print where the focus is after each: widget, style classes, tooltip, text, place, and the page's scroll position. `--keywalk-key` presses other keys instead, or a sequence: `--keywalk-key "Tab*24,Down*30,Up*40"`. Keys go through the page list's handler and then the focused widget's key bindings, as a real press does (a list's arrows, Home, Page Up). With `--screenshot` (delay about `n × 40 + 1600` ms: a focus ring turned on from code, as here, goes away after a few seconds), a picture of the focus ring on the last stop |
 | `--close-after <ms>` | Close the window this long after the page opened (what the close button does; with Keep playing on, the window goes and the music plays on) |
+| `--tray` | Show the tray icon in this run too (with Keep playing and the tray icon on in its settings) |
 | `--welcome` | Show the first-run setup as on a fresh profile (with `--data-dir` only). With `--screenshot`, a fresh profile gives a picture of step 1 |
 | `--welcome-step <2\|3>` | …and go straight on from step 1 (with the folder found) to this step |
 | `--welcome-backup <zip>` | …with this backup chosen in step 2 (`--click Restore` restores it). Use a backup of a scratch profile on a copy of `sample-tracks`: a restore can write playlists into the music folder |
@@ -146,7 +147,7 @@ target/release/vinile --data-dir <profile> --output-target vinile-check-sink \
 Each check run prints `ok` or `FAIL` per check, ends with `PASSED` or `FAILED`, and quits.
 
 - **Self-test** (`--selftest`) drives the same `App` methods the menus and drag-and-drop use, then checks the `.m3u8` files on disk after each step. It covers:
-  - Playlist edits: create, insert, append, move, remove, rename, delete, Undo.
+  - Playlist edits: create, insert, append, move, remove, rename, delete, Undo, and the question about tracks that are there already (each of its buttons).
   - Sidebar order, the Liked playlist (including outside edits), every kind of page, Explore and mix pages, Save as playlist, Continue playing.
   - Replaced files through the folder watcher (ffmpeg makes the new files), Insights' answers keeping their scroll position.
   - Radio and similarity, when the profile has analysis results.
@@ -169,6 +170,9 @@ Each check run prints `ok` or `FAIL` per check, ends with `PASSED` or `FAILED`, 
   - Autoplay, the bar's title and where it leads, the sidebar's clicks and double-clicks on every playlist.
   - The bit-perfect words, the cover view (including GSK redraw comparisons), the order chip.
   - Insights (mixed albums, scroll kept on rebuilds), Settings' sticky bar.
+  - The top edge drags the window on every page, however far it is scrolled; Recents' filters in its bar.
+  - Play buttons that turn into Pause: search's top result, cards, track rows.
+  - The accent colour: from the artwork, picked by hand, and back, at once on the open page.
   - Backups: saved, read back, every track matched, restored onto itself adding nothing, the weekly rotation.
   - The suspend inhibitor (held while playing, let go when paused), and closing the window with Keep playing on (the music plays on until the window is brought back).
 
@@ -192,6 +196,13 @@ Each check run prints `ok` or `FAIL` per check, ends with `PASSED` or `FAILED`, 
   - `scan took`, `N files read in … written in` (a scan), `insights computed in` (on a worker, or not: a rebuild computes it in place).
 
   Memory: watch `VmRSS` and `VmHWM` in `/proc/<pid>/status`; `/proc/<pid>/smaps` splits it by mapping (heap, thread arenas, libraries).
+
+- **The tray icon** (by hand: it needs a desktop). `tools/tray_check.py` pretends to be a desktop's tray on a private bus and a hidden display (mutter), so nothing shows on yours. It reads the icon and its menu, uses every item, closes the window while paused, takes the tray away and brings it back. About 20 seconds:
+
+  ```sh
+  dbus-run-session -- mutter --headless --virtual-monitor 1280x960 --wayland --no-x11 --wayland-display tray-check -- \
+    python3 -I tools/tray_check.py target/release/vinile <profile>     # a scratch copy, with Keep playing on
+  ```
 
 - **Accessibility** (by hand). Two checks, on any page (`--page`, `--panel`, `--search`):
   - **The keyboard:** `--keywalk 300` lists every Tab stop in order. Look for stops with nothing to show (no text, no tooltip), for a page whose rows end early (the walk jumps to the player bar before the page's end), and for a stop repeated (Tab stuck).

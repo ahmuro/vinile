@@ -13,7 +13,7 @@
 pkgbase=vinile-git
 pkgname=(vinile-git vinile-gpu-git)
 # <Cargo.toml's version>.r<commits>.g<hash>, from pkgver() below.
-pkgver=0.1.0.r1.g320ee0f
+pkgver=0.1.0.r4.gae6da19
 pkgrel=1
 pkgdesc='Play your music folder, bit-perfect: a local music player with radios and mixes'
 arch=(x86_64)

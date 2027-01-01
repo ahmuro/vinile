@@ -43,6 +43,8 @@ finish-args:
   - --share=network
   # Media keys and the shell's player controls.
   - --own-name=org.mpris.MediaPlayer2.Vinile
+  # The tray icon, on desktops that have a tray.
+  - --talk-name=org.kde.StatusNotifierWatcher
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm23/bin
   env:

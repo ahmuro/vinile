@@ -1,6 +1,6 @@
 //! Living on the desktop: playing on with the window closed, keeping the computer awake while
 //! playing, a notification when the track changes, and shortcuts that work in any app. (One
-//! Vinile at a time is GApplication's doing: see `main`.)
+//! Vinile at a time is GApplication's doing: see `main`. The tray icon is in `tray`.)
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -27,9 +27,13 @@ pub enum ShortcutState {
 
 #[derive(Default)]
 pub struct Desktop {
-    /// Check and screenshot runs leave your desktop alone: no notifications, no shortcuts.
+    /// Check and screenshot runs leave your desktop alone: no notifications, no shortcuts, no
+    /// tray icon.
     pub quiet: Cell<bool>,
-    /// Keeps Vinile running while its window is closed and the music plays on.
+    /// The tray icon in a check run too (`--tray`).
+    pub tray_in_checks: Cell<bool>,
+    pub tray: RefCell<Option<crate::tray::Tray>>,
+    /// Keeps Vinile running while its window is closed.
     hold: RefCell<Option<gio::ApplicationHoldGuard>>,
     /// The suspend inhibitor held while playing (GTK's cookie).
     inhibit: Cell<Option<u32>>,
@@ -49,7 +53,7 @@ impl Desktop {
         self.inhibit.get().is_some()
     }
 
-    /// The window is closed and the music plays on.
+    /// The window is closed and Vinile is still open.
     pub fn in_background(&self) -> bool {
         self.hold.borrow().is_some()
     }
@@ -58,13 +62,15 @@ impl Desktop {
 /// The window's close button (or Ctrl+W, or the desktop closing it).
 pub fn close_requested(app: &Rc<App>) -> glib::Propagation {
     let player = app.player();
-    if app.settings.borrow().keep_playing_on_close && player.play_state() == PlayState::Playing {
+    // With the tray icon showing, Vinile stays whatever it is doing: its menu is the way out.
+    let playing = player.play_state() == PlayState::Playing;
+    if app.settings.borrow().keep_playing_on_close && (playing || crate::tray::shown(app)) {
         let d = &app.desktop;
         if d.hold.borrow().is_none() {
             *d.hold.borrow_mut() = Some(app.gtk_app.hold());
         }
         app.window.set_visible(false);
-        tracing::info!("window closed; the music plays on");
+        tracing::info!("window closed; {}", if playing { "the music plays on" } else { "Vinile stays in the tray" });
         ask_background(app);
         return glib::Propagation::Stop;
     }
@@ -116,13 +122,14 @@ fn status_args() -> glib::Variant {
     glib::Variant::tuple_from_iter([o.end()])
 }
 
-/// Bring the window back (opening Vinile again, the desktop's media controls, a notification).
+/// Bring the window back (opening Vinile again, the desktop's media controls, the tray icon, a
+/// notification).
 pub fn show(app: &Rc<App>) {
     app.window.present();
     app.desktop.hold.borrow_mut().take();
 }
 
-/// Quit for good, also with the window closed (the media controls' Quit).
+/// Quit for good, also with the window closed (Quit in the media controls or the tray icon).
 pub fn quit(app: &Rc<App>) {
     app.player().shutdown();
     app.desktop.hold.borrow_mut().take();
@@ -149,12 +156,14 @@ pub fn state_changed(app: &Rc<App>, s: PlayState) {
         PlayState::Stopped => {
             d.announced.set(None);
             // The window is closed and the queue has ended: nothing is left to play, so quit
-            // (after a moment: a stop on the way to the next file is no end).
+            // (after a moment: a stop on the way to the next file is no end). Not with the tray
+            // icon, which still shows Vinile.
             if d.in_background() {
                 let w = Rc::downgrade(app);
                 glib::timeout_add_local_once(Duration::from_secs(3), move || {
                     if let Some(app) = w.upgrade()
                         && app.desktop.in_background()
+                        && !crate::tray::shown(&app)
                         && app.player().play_state() == PlayState::Stopped
                     {
                         tracing::info!("the queue ended with the window closed: quitting");

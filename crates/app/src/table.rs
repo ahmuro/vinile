@@ -368,6 +368,8 @@ pub struct TrackRow {
     root: gtk::Widget,
     num: gtk::Label,
     pic: gtk::Image,
+    /// Play over the cover (Pause on the playing track).
+    play: gtk::Button,
     title: gtk::Label,
     artist: gtk::Label,
     album: gtk::Label,
@@ -480,6 +482,7 @@ impl TrackRow {
             root: row.clone().upcast(),
             num,
             pic,
+            play: hp.clone(),
             title,
             artist: artist.clone(),
             album: album.clone(),
@@ -497,10 +500,12 @@ impl TrackRow {
 
         let w = Rc::downgrade(&r);
         hp.connect_clicked(move |_| {
-            if let Some(r) = w.upgrade()
-                && let Some((s, i)) = r.bound.borrow().clone() {
-                    s.play_from(i);
-                }
+            let Some(r) = w.upgrade() else { return };
+            let Some((s, i)) = r.bound.borrow().clone() else { return };
+            match s.app.upgrade() {
+                Some(app) if r.is_loaded(&app) => app.player().send(vinile_playback::engine::Command::PlayPause),
+                _ => s.play_from(i),
+            }
         });
         let (w, a) = (Rc::downgrade(&r), Rc::downgrade(app));
         like.connect_clicked(move |_| {
@@ -717,6 +722,7 @@ impl TrackRow {
             self.like.set_visible(false);
             self.root.set_tooltip_text(Some(&format!("Not found in the library: {}", row.location)));
             self.speak(&format!("{name}, missing file"));
+            self.show_play(app);
             return;
         };
         self.root.remove_css_class("missing");
@@ -762,8 +768,21 @@ impl TrackRow {
         self.refresh_state(app);
     }
 
+    /// The row's track is the one in the player (playing or paused).
+    fn is_loaded(&self, app: &App) -> bool {
+        self.track().and_then(|t| app.store().tracks.get(t).map(|t| t.id)).is_some_and(|id| app.now_playing() == Some(id))
+    }
+
+    /// The button over the cover: Pause while the row's track plays.
+    pub fn show_play(&self, app: &App) {
+        let pause = app.is_playing() && self.is_loaded(app);
+        self.play.set_icon_name(if pause { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
+        self.play.set_tooltip_text(Some(if pause { "Pause" } else { "Play" }));
+    }
+
     /// The playing mark and the like button (they change without the row being rebound).
     pub fn refresh_state(&self, app: &App) {
+        self.show_play(app);
         let Some(t) = self.track() else {
             toggle_class(&self.title, "playing", false);
             toggle_class(&self.num, "playing", false);

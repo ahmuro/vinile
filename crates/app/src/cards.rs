@@ -40,20 +40,37 @@ impl CardKind {
         }
     }
 
+    /// The queue context of what it plays ("album:42"); empty when there is nothing to play.
+    fn context(self, app: &App, i: usize) -> String {
+        if let Some((k, i)) = self.underlying(app, i) {
+            return k.context(app, i);
+        }
+        let s = app.store();
+        match self {
+            CardKind::Album => format!("album:{}", s.albums[i].id),
+            CardKind::Artist => format!("artist:{}", s.artists[i].id),
+            CardKind::Genre => format!("genre:{}", s.genres[i].id),
+            CardKind::Playlist => format!("playlist:{}", s.playlists[i].id),
+            CardKind::Mix => app.current_mixes().mixes.get(i).map(|m| m.context()).unwrap_or_default(),
+            CardKind::Continue => String::new(),
+        }
+    }
+
     /// What "Play" plays, and the queue context for it.
     pub fn tracks(self, app: &App, i: usize) -> (String, Vec<usize>) {
         if let Some((k, i)) = self.underlying(app, i) {
             return k.tracks(app, i);
         }
         let s = app.store();
-        match self {
-            CardKind::Album => (format!("album:{}", s.albums[i].id), s.albums[i].tracks.clone()),
-            CardKind::Artist => (format!("artist:{}", s.artists[i].id), s.top_tracks(i)),
-            CardKind::Genre => (format!("genre:{}", s.genres[i].id), s.genres[i].tracks.clone()),
-            CardKind::Playlist => (format!("playlist:{}", s.playlists[i].id), s.playlists[i].tracks()),
-            CardKind::Mix => app.current_mixes().mixes.get(i).map(|m| (m.context(), m.tracks.clone())).unwrap_or_default(),
-            CardKind::Continue => Default::default(),
-        }
+        let tracks = match self {
+            CardKind::Album => s.albums[i].tracks.clone(),
+            CardKind::Artist => s.top_tracks(i),
+            CardKind::Genre => s.genres[i].tracks.clone(),
+            CardKind::Playlist => s.playlists[i].tracks(),
+            CardKind::Mix => app.current_mixes().mixes.get(i).map(|m| m.tracks.clone()).unwrap_or_default(),
+            CardKind::Continue => Vec::new(),
+        };
+        (self.context(app, i), tracks)
     }
 
     /// The card a Continue playing card stands for.
@@ -88,6 +105,24 @@ struct Card {
     title: gtk::Label,
     sub: gtk::Label,
     target: Cell<Option<(CardKind, usize)>>,
+    /// The queue context its Play starts (empty: none).
+    context: RefCell<String>,
+}
+
+impl Card {
+    /// Its Play button: Pause while what the card stands for plays.
+    fn show_play(&self, loaded: Option<&str>, playing: bool) {
+        let Some((kind, _)) = self.target.get() else { return };
+        let pause = playing && loaded.is_some_and(|c| *self.context.borrow() == c);
+        self.play.set_icon_name(if pause { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
+        self.play.set_tooltip_text(Some(if pause { "Pause" } else { "Play" }));
+        let verb = match kind {
+            _ if pause => "Pause",
+            CardKind::Continue => "Continue",
+            _ => "Play",
+        };
+        crate::a11y::name(&self.play, &format!("{verb} {}", self.title.text()));
+    }
 }
 
 pub struct CardRow {
@@ -231,19 +266,19 @@ impl CardRow {
             title,
             sub,
             target: Cell::new(None),
+            context: RefCell::default(),
         });
         let (c, a) = (Rc::downgrade(&card), self.app.clone());
         play.connect_clicked(move |_| {
             if let (Some(c), Some(app)) = (c.upgrade(), a.upgrade())
                 && let Some((k, i)) = c.target.get() {
-                    if k == CardKind::Continue {
-                        app.resume(i);
-                        return;
-                    }
-                    let (ctx, tracks) = k.tracks(&app, i);
-                    if app.playing_context().as_deref() == Some(ctx.as_str()) {
+                    // Already in the player: pause it, or go on with it.
+                    if app.playing_context().is_some_and(|p| p == *c.context.borrow()) {
                         app.player().send(vinile_playback::engine::Command::PlayPause);
+                    } else if k == CardKind::Continue {
+                        app.resume(i);
                     } else {
+                        let (ctx, tracks) = k.tracks(&app, i);
                         app.play(&ctx, &tracks, 0, false);
                     }
                 }
@@ -322,6 +357,14 @@ impl CardRow {
         cards.get(i).or(cards.last()).is_some_and(|c| c.root.grab_focus())
     }
 
+    /// The cards' Play buttons: Pause on what is playing.
+    pub fn show_play(&self, app: &App) {
+        let (loaded, playing) = (app.playing_context(), app.is_playing());
+        for c in self.live() {
+            c.show_play(loaded.as_deref(), playing);
+        }
+    }
+
     /// Bind again with the same items (an artist picture arrived).
     pub fn rebind(&self, app: &Rc<App>) {
         let b = self.bound.borrow().clone();
@@ -366,6 +409,7 @@ impl CardRow {
             }
         }
         let store = app.store();
+        let (loaded, playing) = (app.playing_context(), app.is_playing());
         let cards = self.cards.borrow();
         for (k, card) in cards.iter().enumerate() {
             card.root.set_size_request(width, -1);
@@ -392,6 +436,7 @@ impl CardRow {
             card.root.set_can_target(true);
             card.root.set_focusable(true);
             card.target.set(Some((kind, i)));
+            *card.context.borrow_mut() = kind.context(app, i);
             card.clear_art();
             card.mosaic.set_visible(false);
             card.tile.set_visible(false);
@@ -487,7 +532,7 @@ impl CardRow {
             let what = kind_name(kind);
             let desc = if sub.starts_with(what) || what.is_empty() { sub } else { format!("{what}, {sub}") };
             crate::a11y::describe(&card.root, &desc);
-            crate::a11y::name(&card.play, &if cont.is_some() { format!("Continue {title}") } else { format!("Play {title}") });
+            card.show_play(loaded.as_deref(), playing);
         }
         drop(cards);
         self.width.set(width);

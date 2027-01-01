@@ -82,6 +82,7 @@ The first decisions came from a real library of 2,821 tracks (about 3,150 by mid
 - Every `*.m3u8` and `*.m3u` in the music folder is read at start and through the watcher. External edits show up within about a second.
 - **Reading is tolerant:** a BOM, CRLF, relative and absolute paths, `file://` URIs, percent-encoding and Windows separators. `#PLAYLIST` gives the title, otherwise the file name. Unresolvable entries are shown dimmed and kept, never dropped.
 - **Writing is careful:** each edit re-reads the file, applies the change to that fresh copy, writes a temp file in the same folder, flushes it and renames it over the original. Every line the edit doesn't touch stays byte for byte: header and per-entry directives, unknown `#` lines, comments, duplicates, unresolved entries, line endings and the path style. Undo of a removal puts back each entry with every line it had. Vinile recognises its own writes and doesn't reload for them.
+- **Adding a track that is there already asks first.** One check (`Library::already_in`) covers every way of adding: the menus, and dropping on the sidebar or the page. It counts other copies of the song, by the rule Insights uses for duplicates (same audio, or same artist and title within 2 s, minus the pairs you dismissed): a playlist with the same song twice from two albums is the usual accident. Adding has an Undo, as removing does.
 - **Renamed audio files** rewrite the entries that named them (a setting, on by default), with a note listing what changed.
 - **Likes can also live in `Liked.m3u8`** (off by default): likes are mirrored into it, and adding or removing there, in Vinile or another program, likes or unlikes. Turning it on merges both ways. If the file disappears, the option turns off and no like is lost.
 - **Covers:** a 2×2 mosaic of the first four distinct covers, a custom image kept in app data (and in backups), or a `<name>.jpg`/`.png` sidecar next to the playlist, read only.
@@ -121,10 +122,12 @@ The first decisions came from a real library of 2,821 tracks (about 3,150 by mid
 
 **Visual language** ("more Tidal than Spotify"):
 - **Colour:** dark, a near-black base, two surface levels and a white-to-grey text hierarchy. Colour comes from the artwork: a palette extracted in OKLab and clamped for contrast (WCAG AA). The hero fades from the artwork's colour into the background over about 360 px, and the accent (Play, the progress bar, the active row) follows the playing cover.
+- **Other colours are settings:** the accent from the desktop, a preset or any colour; headers in the artwork's colours, the accent's or none; a near-black, black or dark grey base. A chosen colour goes through the same clamp as a cover's (the hue stays, the lightness moves until it reads on that base), so no choice makes the text unreadable. Everything is a CSS variable, set in one place (`theme.rs`).
+- **No light theme.** The hero, the sleeve, the lyrics panel and the blurs are drawn for a dark page; a light one would be a second design, not a setting.
 - **Shape and density:** 4 px corners on rows and thumbnails, 6 px on cards, buttons and covers, no pills. 48 px rows with a 36 px thumbnail (40 px compact), 34 px sidebar items, an 8 px grid.
 - **Type:** Adwaita Sans, bold hero titles that scale with the window, tabular figures for times and counts.
 - **Blur** only where it reads as atmosphere: the artist hero's extension, the lyrics panel, a faint tint in the player bar. GTK has no backdrop blur, so blurs are pre-rendered and cached, which also keeps scrolling smooth.
-- **Motion:** 150–200 ms cross-fades, no bouncing. A compact sticky header (title and Play) appears once the hero scrolls away.
+- **Motion:** 150–200 ms cross-fades, no bouncing. A compact sticky header (title and Play) appears as soon as the hero can no longer hold the window's drag area, on every page: a page's top edge always drags the window.
 
 ```
 ┌───────────────┬─────────────────────────────────────────────────────┬──────────────────┐
@@ -243,6 +246,7 @@ Similarity uses MAEST once 90% of analysed tracks have it, and EffNet for every 
 
 **Running it.**
 - Off by default. Turning it on downloads nine models (22 MB), each checked against its SHA-256; MAEST's 348 MB follows when finer similarity is on (the default).
+- **MAEST is a choice you can make late.** Nobody knows at the first start what "12 times the work" means on their computer, so the setup only says that it can be turned off at any time, and Settings gives the time in hours: a guess from the first pass's measured speed (÷ 6 on the card; ÷ 12 a thread on the processor, on the threads MAEST may use), then the pass's own speed. Turning it off stops the track and the download in progress and keeps the results; its model can be deleted.
 - Workers run in the idle CPU class (`SCHED_IDLE`) with idle disk priority, most-played tracks first, and can be paused. Each track is decoded once and resampled for EffNet and bliss; at most 15 minutes of a track is analysed.
 - Results are keyed by audio identity, about 13 kB a track plus MAEST's vector.
 - On 2,821 tracks (186 hours of audio): 28 minutes on 6 processor threads, 4 min 31 s with a graphics card. MAEST's pass took 27 minutes on the card; on the processor alone it would take about 11 hours in the background.
@@ -308,6 +312,9 @@ Each mix has a rotation (daily, or weekly from Monday) and is seeded from its id
 - **MPRIS2:** the shell's media controls and media keys, with the cached cover, seeking, shuffle, repeat and volume.
 - **Single instance** only for the Vinile you listen with: a second start brings the window back. Check runs and test profiles are separate programs that never register on MPRIS, so they can't take the media keys.
 - **Keep playing with the window closed** (off by default). Vinile quits 3 s after the queue ends with the window closed. In a Flatpak it asks the Background portal.
+- **Tray icon** (StatusNotifierItem through `ksni`, on the zbus the media controls already use). It was first left out because the media controls cover it, but they hide on some desktops and bringing the window back then needs a shortcut or the launcher. It is part of Keep playing, not on its own: an icon for an app that quits with its window has nothing to do.
+  - While the desktop shows the icon, closing the window never quits: a close button that sometimes quits and sometimes doesn't, depending on whether something plays, is hard to predict.
+  - GNOME turns extensions off while the screen is locked, so an icon that goes away doesn't mean the tray is gone: the window comes back only if the icon stays away for 10 s with the screen unlocked. In a Flatpak there is no asking whether it is locked, so there the window stays closed (opening Vinile again brings it back).
 - **Sleep** is inhibited while playing (suspend only; the screen can still lock).
 - **Notifications** on track change (off by default), sent at normal priority: GNOME files low-priority ones away silently.
 - **Shortcuts in any app** through the GlobalShortcuts portal (off by default). The portal and GNOME's notifications both need an installed launcher entry for the app id.
@@ -379,7 +386,7 @@ The details are in [development.md](development.md#tests). In short:
 **Not built, and why:**
 - ALSA exclusive output and a PipeWire rate drop-in: `node.force-rate` made them unnecessary.
 - Configurable artist separators, and purging missing tracks: not needed so far (missing tracks keep their history until their file comes back or is replaced).
-- A tray icon: the shell's media controls and the Background portal cover it.
+- A light theme: see [Interface](#interface).
 
 ## History
 

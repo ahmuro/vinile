@@ -38,6 +38,8 @@ mod shortcuts;
 mod sidebar;
 mod store;
 mod table;
+mod theme;
+mod tray;
 mod version;
 mod welcome;
 mod widgets;
@@ -99,6 +101,8 @@ struct Args {
     unique_as: Option<String>,
     /// Close the window this long after the page opened (what the close button does).
     close_after_ms: Option<u64>,
+    /// Show the tray icon in a check run too.
+    tray: bool,
     /// Show the first-run setup, as on a fresh profile (only with `--data-dir`).
     welcome: bool,
     /// …starting at this step (2 or 3; it carries on from step 1 with the folder found).
@@ -165,6 +169,7 @@ fn parse_args() -> Args {
         frames: 0,
         unique_as: None,
         close_after_ms: None,
+        tray: false,
         welcome: false,
         welcome_step: 0,
         welcome_backup: None,
@@ -218,6 +223,7 @@ fn parse_args() -> Args {
             "--reload-after" => a.reload_after_ms = it.next().and_then(|v| v.parse().ok()),
             "--frames" => a.frames = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--unique-as" => a.unique_as = it.next(),
+            "--tray" => a.tray = true,
             "--close-after" => a.close_after_ms = it.next().and_then(|v| v.parse().ok()),
             "--welcome" => a.welcome = true,
             "--welcome-step" => {
@@ -494,6 +500,7 @@ fn open(
         app.save_settings();
     }
     app.desktop.quiet.set(!a.yours());
+    app.desktop.tray_in_checks.set(a.tray);
     if let Some((w, h)) = a.size {
         app.window.set_default_size(w, h);
     }
@@ -508,6 +515,7 @@ fn open(
     if !dev && a.output_target.is_none() {
         mpris::start(&player);
     }
+    tray::follow_settings(&app);
     app.show_current();
     app.start_library();
     if welcome {
@@ -620,9 +628,11 @@ fn after_scan(app: &Rc<App>, a: &Args) {
         let left = std::cell::Cell::new(times);
         glib::timeout_add_local(Duration::from_millis(800), move || {
             let Some(app) = w.upgrade() else { return glib::ControlFlow::Break };
-            match find_button(app.window.upcast_ref(), &label) {
-                Some(b) => b.emit_clicked(),
-                None => eprintln!("no button labelled {label:?}"),
+            let root = app.window.upcast_ref();
+            match (find_button(root, &label), find_switch(root, &label)) {
+                (Some(b), _) => b.emit_clicked(),
+                (None, Some(s)) => s.set_active(!s.is_active()),
+                (None, None) => eprintln!("no button or switch labelled {label:?}"),
             }
             left.set(left.get() - 1);
             if left.get() == 0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
@@ -711,6 +721,16 @@ fn after_scan(app: &Rc<App>, a: &Args) {
             if let Some(p) = app.store().playlists.first() {
                 dialogs::delete_playlist(app, p.id);
             }
+        }
+        // Two tracks the first playlist has and one it hasn't (nothing is added before the answer).
+        Some("already-there") => {
+            let s = app.store();
+            let Some(p) = s.playlists.first() else { return };
+            let has: Vec<i64> = p.entries.iter().filter_map(|e| e.track).map(|t| s.tracks[t].id).collect();
+            let other = s.tracks.iter().map(|t| t.id).find(|id| !has.contains(id));
+            let (pid, ids) = (p.id, has.iter().take(2).copied().chain(other).collect::<Vec<_>>());
+            drop(s);
+            app.add_ids_to_playlist(pid, &ids, None);
         }
         _ => {}
     }
@@ -861,6 +881,17 @@ pub(crate) fn find_button(w: &gtk::Widget, text: &str) -> Option<gtk::Button> {
         c = ch.next_sibling();
     }
     None
+}
+
+/// The switch of a settings row with this title.
+fn find_switch(w: &gtk::Widget, title: &str) -> Option<adw::SwitchRow> {
+    if let Some(s) = w.downcast_ref::<adw::SwitchRow>()
+        && s.is_mapped()
+        && s.title() == title
+    {
+        return Some(s.clone());
+    }
+    std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| find_switch(&c, title))
 }
 
 fn find_model_button(w: &gtk::Widget, text: &str) -> Option<gtk::Widget> {

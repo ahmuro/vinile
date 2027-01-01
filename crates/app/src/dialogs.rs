@@ -1,9 +1,12 @@
-//! Playlist dialogs: new, rename, change cover, delete (to the trash, after confirming).
+//! Playlist dialogs: new, rename, change cover, delete (to the trash, after confirming), and the
+//! question when a playlist already has what is being added.
 
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+
+use vinile_library::edit::AlreadyIn;
 
 use crate::app::App;
 use crate::nav::Route;
@@ -88,6 +91,76 @@ pub fn rename_playlist(app: &Rc<App>, pid: i64) {
             Err(e) => app.toast(&format!("Could not rename: {e}")),
         }
     });
+}
+
+/// The question's words: `names` are the tracks the playlist has already (as “Title”), out of
+/// `adding`; `copy` describes the file it has when that is another one ("MP3 320, from “Re”").
+fn already_text(playlist: &str, adding: usize, names: &[String], copies: usize, copy: Option<&str>) -> (String, String) {
+    let n = names.len();
+    if adding == 1 {
+        let name = &names[0];
+        let body = match copy {
+            Some(c) => format!("{name} is there as another file ({c}). Add this one too?"),
+            None => format!("{name} is in this playlist. Add it again?"),
+        };
+        return (format!("Already in “{playlist}”"), body);
+    }
+    let heading = if n == adding { format!("All {n} tracks are already in “{playlist}”") } else { format!("{n} of {adding} tracks {} already in “{playlist}”", if n == 1 { "is" } else { "are" }) };
+    const LISTED: usize = 5;
+    let mut body = match names {
+        [one] => one.clone(),
+        _ if n > LISTED => format!("{} and {} more", names[..LISTED - 1].join(", "), n - (LISTED - 1)),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [] => String::new(),
+    };
+    body.push('.');
+    match copies {
+        0 => {}
+        _ if copies == n => body.push_str(if n == 1 { " It is there as another file." } else { " They are there as other files." }),
+        1 => body.push_str(" One of them is there as another file."),
+        _ => body.push_str(&format!(" {copies} of them are there as other files.")),
+    }
+    (heading, body)
+}
+
+/// Some of the tracks being added (`known`) are in the playlist already: add them anyway, only
+/// the others, or nothing.
+pub fn already_in_playlist(app: &Rc<App>, pid: i64, ids: &[i64], at: Option<usize>, known: &[AlreadyIn]) {
+    let new: Vec<i64> = ids.iter().copied().filter(|id| known.iter().all(|k| k.track != *id)).collect();
+    let (heading, body) = {
+        let s = app.store();
+        let Some(&p) = s.playlist_ix.get(&pid) else { return };
+        let track = |id: i64| s.track_ix.get(&id).map(|&t| &s.tracks[t]);
+        let names: Vec<String> = known.iter().map(|k| track(k.track).map(|t| format!("“{}”", t.title)).unwrap_or_default()).collect();
+        let copies = known.iter().filter(|k| k.track != k.present).count();
+        let copy = known.first().filter(|k| k.track != k.present).and_then(|k| track(k.present)).map(|t| match t.album_title.as_str() {
+            "" => t.short_quality(),
+            album => format!("{}, from “{album}”", t.short_quality()),
+        });
+        already_text(&s.playlists[p].title, new.len() + known.len(), &names, copies, copy.as_deref())
+    };
+    let d = adw::AlertDialog::new(Some(&heading), Some(&body));
+    d.add_response("cancel", "Cancel");
+    if new.is_empty() {
+        d.add_response("all", "Add anyway");
+        d.set_default_response(Some("cancel"));
+    } else {
+        d.add_response("all", "Add all");
+        d.add_response("new", &if new.len() == 1 { "Add the new one".to_string() } else { format!("Add the {} new ones", new.len()) });
+        d.set_response_appearance("new", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("new"));
+    }
+    d.set_close_response("cancel");
+    let (a, ids) = (Rc::downgrade(app), ids.to_vec());
+    d.connect_response(None, move |_, r| {
+        let Some(app) = a.upgrade() else { return };
+        match r {
+            "all" => app.add_to_playlist_now(pid, &ids, at),
+            "new" => app.add_to_playlist_now(pid, &new, at),
+            _ => {}
+        }
+    });
+    d.present(Some(&app.window));
 }
 
 pub fn delete_playlist(app: &Rc<App>, pid: i64) {
@@ -190,4 +263,21 @@ pub fn change_cover(app: &Rc<App>, pid: i64) {
             },
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_says_which_tracks_are_there_already() {
+        let names = |n: usize| (1..=n).map(|i| format!("“T{i}”")).collect::<Vec<_>>();
+        let text = |adding, n, copies, copy| already_text("Road", adding, &names(n), copies, copy);
+        assert_eq!(text(1, 1, 0, None), ("Already in “Road”".into(), "“T1” is in this playlist. Add it again?".into()));
+        assert_eq!(text(1, 1, 1, Some("MP3 320")).1, "“T1” is there as another file (MP3 320). Add this one too?");
+        assert_eq!(text(12, 1, 1, Some("MP3 320")), ("1 of 12 tracks is already in “Road”".into(), "“T1”. It is there as another file.".into()));
+        assert_eq!(text(12, 3, 1, None), ("3 of 12 tracks are already in “Road”".into(), "“T1”, “T2” and “T3”. One of them is there as another file.".into()));
+        assert_eq!(text(5, 5, 0, None), ("All 5 tracks are already in “Road”".into(), "“T1”, “T2”, “T3”, “T4” and “T5”.".into()));
+        assert_eq!(text(9, 7, 7, None).1, "“T1”, “T2”, “T3”, “T4” and 3 more. They are there as other files.");
+    }
 }

@@ -379,6 +379,10 @@ fn shares<K: Ord>(rows: &[Row], key: impl Fn(&Row) -> Option<K>, label: impl Fn(
 }
 
 /// Every pair (a < b) of a group sorted by id.
+/// Two tracks with the same artist and title are taken for copies of one song when their lengths
+/// differ by no more than this.
+pub(crate) const COPY_MS: i64 = 2_000;
+
 fn pairs(g: &[i64]) -> impl Iterator<Item = (i64, i64)> + '_ {
     g.iter().enumerate().flat_map(move |(i, &a)| g[i + 1..].iter().map(move |&b| (a.min(b), a.max(b))))
 }
@@ -603,7 +607,7 @@ pub fn compute(c: &Connection) -> anyhow::Result<Insights> {
     for v in by_name.values() {
         for (x, &i) in v.iter().enumerate() {
             for &j in &v[x + 1..] {
-                if (rows[i].duration_ms - rows[j].duration_ms).abs() <= 2000 {
+                if (rows[i].duration_ms - rows[j].duration_ms).abs() <= COPY_MS {
                     union(&mut parent, i, j);
                 }
             }

@@ -102,6 +102,8 @@ pub struct PageList {
     clear_pending: Cell<bool>,
     /// Shown at the top once the first item (the hero) has scrolled away.
     sticky: gtk::Revealer,
+    /// The hero's height, as last seen on screen.
+    hero_height: Cell<i32>,
 }
 
 thread_local! {
@@ -113,6 +115,9 @@ thread_local! {
 const CARD_MIN: i32 = 164;
 const CARD_GAP: i32 = 18;
 const SIDE_PAD: i32 = 64;
+
+/// How far down a page with a tall hero the sticky header appears.
+const STICKY_AFTER: i32 = 220;
 
 impl PageList {
     pub fn new(app: &Rc<App>) -> Rc<PageList> {
@@ -150,6 +155,7 @@ impl PageList {
             art_pass_pending: Cell::new(false),
             clear_pending: Cell::new(false),
             sticky,
+            hero_height: Cell::new(0),
         });
 
         let app_w = Rc::downgrade(app);
@@ -327,7 +333,7 @@ impl PageList {
         let pl_w = Rc::downgrade(&pl);
         pl.scroller.vadjustment().connect_value_changed(move |adj| {
             if let Some(pl) = pl_w.upgrade() {
-                crate::widgets::reveal(&pl.sticky, pl.sticky.child().is_some() && adj.value() > 220.0);
+                crate::widgets::reveal(&pl.sticky, pl.past_header());
                 crate::widgets::reveal(&top_rev, adj.value() > (adj.page_size() * 1.5).max(900.0));
                 pl.schedule_art_pass();
             }
@@ -434,6 +440,25 @@ impl PageList {
         self.sticky.set_child(Some(w));
     }
 
+    /// The page has a sticky header and is scrolled far enough down for it. On a low hero it
+    /// takes over as soon as it covers what is left of the hero, so there is always something
+    /// at the top to drag the window by.
+    pub fn past_header(&self) -> bool {
+        let Some(bar) = self.sticky.child() else { return false };
+        let hero = match self.blocks.borrow().first() {
+            Some(Block::Widget(w)) => w.clone(),
+            _ => return self.scroller.vadjustment().value() > f64::from(STICKY_AFTER),
+        };
+        if hero.is_mapped() && hero.height() > 0 {
+            self.hero_height.set(hero.height());
+        } else if self.hero_height.get() == 0 {
+            // Opened further down (Back): the hero hasn't been on screen yet.
+            self.hero_height.set(hero.measure(gtk::Orientation::Vertical, self.width.get().max(1)).1);
+        }
+        let bar = bar.measure(gtk::Orientation::Vertical, -1).1;
+        self.scroller.vadjustment().value() > f64::from((self.hero_height.get() - bar).clamp(0, STICKY_AFTER))
+    }
+
     /// Replace every block (search results, filtered card sections).
     pub fn set_blocks(&self, blocks: Vec<Block>) {
         *self.blocks.borrow_mut() = blocks;
@@ -524,16 +549,32 @@ impl PageList {
     /// Update the playing mark and the likes of the track rows that exist. (Emitting
     /// items-changed with the same items does not rebind them: GTK keeps those rows.)
     pub fn refresh_rows(&self, app: &App) {
+        self.each_row(|row| row.refresh_state(app), |_| {});
+    }
+
+    /// The Play buttons of the track rows and cards that exist: Pause on what is playing.
+    pub fn refresh_play(&self, app: &App) {
+        self.each_row(|row| row.show_play(app), |row| row.show_play(app));
+    }
+
+    /// Every track row and every row of cards GTK has built.
+    fn each_row(&self, track: impl Fn(&TrackRow), cards: impl Fn(&CardRow)) {
         let mut c = self.list.first_child();
         while let Some(item) = c {
             c = item.next_sibling();
             let Some(holder) = item.first_child().and_downcast::<gtk::Box>() else { continue };
-            let is_track = unsafe { holder.data::<&str>("kind").map(|k| *k.as_ref() == "trow") }.unwrap_or(false);
-            if !is_track {
-                continue;
-            }
-            if let Some(row) = unsafe { holder.data::<Rc<TrackRow>>("obj") } {
-                unsafe { row.as_ref() }.refresh_state(app);
+            match unsafe { holder.data::<&str>("kind").map(|k| *k.as_ref()) } {
+                Some("trow") => {
+                    if let Some(row) = unsafe { holder.data::<Rc<TrackRow>>("obj") } {
+                        track(unsafe { row.as_ref() });
+                    }
+                }
+                Some("crow") => {
+                    if let Some(row) = unsafe { holder.data::<Rc<CardRow>>("obj") } {
+                        cards(unsafe { row.as_ref() });
+                    }
+                }
+                _ => {}
             }
         }
     }

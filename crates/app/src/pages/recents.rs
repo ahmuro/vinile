@@ -13,7 +13,8 @@ use crate::hero::{compact_hero, empty, section_title};
 use crate::list::{Block, CardSection, PageList};
 use crate::nav::Route;
 use crate::table::Section;
-use crate::widgets::label;
+
+use super::tabbed::{chips, replace_from_top, sticky_bar};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -21,6 +22,15 @@ enum Filter {
     Kind(CardKind),
     Tracks,
 }
+
+const FILTERS: [(&str, Filter); 6] = [
+    ("All", Filter::All),
+    ("Albums", Filter::Kind(CardKind::Album)),
+    ("Playlists", Filter::Kind(CardKind::Playlist)),
+    ("Artists", Filter::Kind(CardKind::Artist)),
+    ("Genres", Filter::Kind(CardKind::Genre)),
+    ("Tracks", Filter::Tracks),
+];
 
 struct Day {
     title: String,
@@ -68,14 +78,15 @@ pub fn build(app: &Rc<App>) -> Page {
     let days = Rc::new(days(app));
     let n: usize = days.iter().map(|d| d.tracks.len()).sum();
     pl.widget(compact_hero(app, "Recents", &format!("{} played on {}", crate::widgets::plural(n, "track", "tracks"), crate::widgets::plural(days.len(), "day", "days")), None, None));
-    let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    chips.add_css_class("sn-filterbar");
-    let filter = Rc::new(Cell::new(Filter::All));
+    // The filter buttons, on the page and in the bar that replaces its header (kept in step).
+    let names = FILTERS.map(|(name, _)| name);
+    let rows = [chips(&names), chips(&names)];
+    let filter = Rc::new(Cell::new(0));
     let update = {
         let (a, w, days, filter) = (Rc::downgrade(app), Rc::downgrade(&pl), days.clone(), filter.clone());
         Rc::new(move || {
             let (Some(app), Some(pl)) = (a.upgrade(), w.upgrade()) else { return };
-            let f = filter.get();
+            let f = FILTERS[filter.get()].1;
             let mut blocks = Vec::new();
             for (i, d) in days.iter().enumerate().take(60) {
                 let contexts: Vec<(CardKind, usize)> = d.contexts.iter().copied().filter(|(k, _)| matches!(f, Filter::All) || f == Filter::Kind(*k)).collect();
@@ -101,37 +112,28 @@ pub fn build(app: &Rc<App>) -> Page {
                     "What you play shows up here, day by day.",
                 )));
             }
-            pl.replace_tail(2, blocks);
+            replace_from_top(&pl, blocks);
         })
     };
-    let mut group: Option<gtk::ToggleButton> = None;
-    for (name, f) in [
-        ("All", Filter::All),
-        ("Albums", Filter::Kind(CardKind::Album)),
-        ("Playlists", Filter::Kind(CardKind::Playlist)),
-        ("Artists", Filter::Kind(CardKind::Artist)),
-        ("Genres", Filter::Kind(CardKind::Genre)),
-        ("Tracks", Filter::Tracks),
-    ] {
-        let b = gtk::ToggleButton::with_label(name);
-        b.add_css_class("sn-chip-btn");
-        if let Some(g) = &group {
-            b.set_group(Some(g));
-        } else {
-            b.set_active(true);
-            group = Some(b.clone());
+    for (k, (_, buttons)) in rows.iter().enumerate() {
+        for (i, b) in buttons.iter().enumerate() {
+            b.set_active(i == 0);
+            let (filter, update, other) = (filter.clone(), update.clone(), rows[1 - k].1[i].downgrade());
+            b.connect_toggled(move |b| {
+                // (Setting the other row's button calls back here: nothing left to do.)
+                if b.is_active() && filter.replace(i) != i {
+                    if let Some(o) = other.upgrade() {
+                        o.set_active(true);
+                    }
+                    update();
+                }
+            });
         }
-        let (fl, up) = (filter.clone(), update.clone());
-        b.connect_toggled(move |b| {
-            if b.is_active() {
-                fl.set(f);
-                up();
-            }
-        });
-        chips.append(&b);
     }
-    let _ = label;
-    pl.widget(chips);
+    let [(in_page, _), (in_bar, _)] = rows;
+    in_page.add_css_class("sn-filterbar");
+    pl.widget(in_page);
+    pl.set_sticky(&sticky_bar("Recents", &in_bar));
     update();
     Page::of_list(Route::Recents, pl, None)
 }

@@ -392,7 +392,7 @@ impl PlayerUi {
         b.like.set_visible(t.is_some());
         b.more.set_visible(t.is_some());
         // The bar takes the playing track's colours.
-        let pal = t.and_then(|t| t.art.as_ref()).map(|a| app.palettes.class_for(&a.palette));
+        let pal = t.and_then(|t| t.art.as_ref()).map(|a| app.palettes.header_class(&a.palette));
         let mut st = self.st.borrow_mut();
         if let Some(old) = st.bar_palette.take() {
             self.window.remove_css_class(&old);
@@ -811,6 +811,7 @@ impl PlayerUi {
                 }
                 self.refresh_panel(Panel::Queue);
                 crate::mpris::update_metadata(self, idx);
+                crate::tray::changed(&self.app());
                 self.app().update_play_buttons();
                 crate::desktop::track_changed(&self.app());
             }
@@ -818,6 +819,7 @@ impl PlayerUi {
                 self.st.borrow_mut().play_state = s;
                 self.show_state(s);
                 crate::mpris::update_state(self, s);
+                crate::tray::changed(&self.app());
                 self.app().update_play_buttons();
                 crate::desktop::state_changed(&self.app(), s);
             }
