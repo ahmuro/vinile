@@ -70,6 +70,7 @@ Building, testing, and checking changes without touching your real music, histor
   - `network.rs` pairs and syncs over real connections on this computer, with someone in between who cuts, stalls, slows down and changes what passes, and with strangers at the door. One test needs mDNS on the loopback interface, so it only runs when asked: `cargo test -p vinile-sync --test network -- --ignored`.
   - After every sync they check that no file in the computer's music folder changed except playlists.
   - To try Settings → Phone by hand, `cargo run -p vinile-sync --example phone -- <folder>` is a pretend phone on this computer: `pair VINILE:…` takes what `zbarimg` reads from a screenshot of the code, and `sync`, `play`, `like` and `list` do what its user would. Use a scratch profile (`--data-dir`) on a copy of some music: what it does is written in that library.
+  - The other way round, `cargo run -p vinile-sync --example computer -- <folder> <folder with copies of songs>` is a pretend computer, to try the Android app with (`android/README.md`).
   - The long ones start one process per core: as threads of one process they spend most of their time waiting for each other.
 - **Real playlists:** `cargo test -p vinile-playlists -- --ignored` round-trips the `.m3u8` files of your music folder (read-only: `VINILE_MUSIC_DIR`, or the desktop's Music folder from `xdg-user-dir`) and checks that they come out byte for byte.
 

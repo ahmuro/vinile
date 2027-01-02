@@ -34,6 +34,7 @@ How the code is organised and how the parts work together. For the reasons behin
 | `vinile-radio` | Pure logic over analysis results: the similarity index (mutual proximity against hubs), radio sessions, mix drawing under diversity rules, and flow ordering. | `index`, `radio`, `mix`, `rng` |
 | `vinile-online` | Network code only (blocking `ureq` on worker threads): LRCLIB, artist pictures (MusicBrainz, Deezer, Wikidata/Commons, fanart.tv), and the Last.fm, Libre.fm and ListenBrainz APIs. | `http`, `lrclib`, `images`, `lastfm`, `listenbrainz`, `scrobble` |
 | `vinile-sync` | Keeps a phone in step with the computer: both sides, what they say to each other, pairing, the encrypted connection, and finding the phone. No GTK and no Android. See [Sync with a phone](#sync-with-a-phone). | `computer`, `phone`, `wire`, `change`, `apply`, `files`, `progress`; `key`, `secure`, `pair`, `listen`, `find` |
+| `vinile-catalog` | The library in memory, as a screen shows it: tracks, albums, artists, genres and playlists that refer to each other by index, their orders, and the search. The desktop and the phone both draw from it; each brings its own kind of picture (`Covers`). | `lib.rs` (`Store`), `search` |
 | `vinile` (app) | The GTK application. | see [The app](#the-app) |
 
 ## Threads and messages
@@ -179,7 +180,7 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 
 ## Sync with a phone
 
-`crates/sync` has both sides; the desktop app uses it in Settings → Phone (`phone`, `pages/settings_phone`). The app for Android isn't there yet: so far all of it has been tried with a pretend phone.
+`crates/sync` has both sides; the desktop app uses it in Settings → Phone (`phone`, `pages/settings_phone`). The other side is the app in `android/`, which so far pairs, syncs and shows the library; it doesn't play yet.
 
 **The computer does all the merging.** The phone writes down what is done on it (`change`), sends that list, and gets back a whole library that already includes it. One sync, in order:
 1. They compare versions and clocks. The phone sends the changes the computer hasn't had, which are numbered.
@@ -203,15 +204,24 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 - The computer connects, the phone listens (`listen`): computers often have a firewall. All of it is TLS 1.3 (`secure`, with rustls), and each side takes exactly one key: the other's. They show the bare keys (RFC 7250) rather than certificates, so there is no authority to trust and nothing that expires. Resuming earlier connections is off: both prove their key each time.
 - **Pairing** (`pair`): the computer shows a QR code, good for 5 minutes and for one phone. In it are the computer's public key and a key pair made for this once, which the phone uses until it has told its own over that connection. So both know who they talk to from the first byte, and a code that was used is worthless. The computer notes the phone first, so a phone that says it is paired is.
 - **Unpairing:** the computer tells the phone if it can. The library and the songs stay on the phone. Paired again, they go on where they were.
-- **Finding the phone** (`find`): it announces `_vinile._tcp` (mDNS) with its id and a number that changes each time it wants to sync. Anyone can claim anything there, so it only says where to knock. The last address is remembered, and one can be typed in.
+- **Finding the phone** (`find`): it announces `_vinile._tcp` (mDNS) with its id, a number that changes each time it wants to sync, and whether its user pressed the button for it (which counts even with "Sync by itself" off). Anyone can claim anything there, so it only says where to knock. The last address is remembered, and one can be typed in.
 - That number starts at the time the phone's app was opened, so it is never one the computer has already answered.
 - Silence of a minute ends a connection. Who waits for another connection says so now and then.
 
 **In the desktop app** (`phone`):
 - One phone at a time; the database could hold more. The computer's secret key is in the keyring as `phone-key` (for a `--data-dir` profile, in its `secrets.json`). Lose it, and the phone has to be paired again.
-- A sync runs on a thread of its own, and `Progress` is what the page shows of it and how it is stopped. A stopped or broken sync keeps what arrived.
-- The first sync is always started by hand: it can take long, and the user first chooses what it copies. After that the phone can ask for one (unless **Sync by itself** is off). One that fails is tried again after 5, 30 and 120 s, without a word unless the user started it.
+- A sync runs on a thread of its own, and `Progress` is what the page shows of it and how it is stopped. A stopped or broken sync keeps what arrived. The phone is told when it was stopped, also in the middle of a song: only a lost connection is worth another try there.
+- The first sync is always started by hand: it can take long, and the user first chooses what it copies. After that the phone can ask for one (with **Sync by itself** off, only its button does). One that fails is tried again after 5, 30 and 120 s, without a word unless the user started it.
 - The network is only searched while a phone is paired or a code is shown, and never in check runs.
+
+**In the app on the phone** (`android/app`, Kotlin; it calls `android/rust`, which wraps `Phone` and `Listener`):
+- It is there for the computer while it is on the screen or copies something (`Sync`): it listens on the address the Wi-Fi gives it, moves when that changes, and tells the network through Android's own DNS-SD (`Announcer`). Opening the app is what asks for a sync. Nothing runs in the background besides: some phones freeze apps that aren't on the screen, whatever they booked.
+- While songs are copied, a foreground service with a notification keeps the phone and its Wi-Fi awake (`CopyService`), also with the screen off. A connection that broke off is tried again after 5 seconds, 30 seconds and 2 minutes, unless the computer's user stopped the sync.
+- After being paired it waits for the first sync, which starts on the computer once the user chose what to copy.
+- Its data is kept out of Android's backups: the secret key is in it.
+- **Its library** comes from `vinile-catalog` in one piece (`android/rust/src/shelf.rs`, `Books`), and is read again after each sync and each playlist edit: a fifth of a second for 3,000 tracks. Kotlin keeps it (`Music`), and the screens (`ui/`) refer to things by id, so an open page outlives a sync.
+- What the user does there (likes, playlists) is made in the phone's library at once and goes to the computer with the next sync. Songs that are only on the computer are dimmed; one that something else deleted says so, and a press has it copied again.
+- Each tab at the bottom keeps the pages opened from it (`Nav`). Unpaired, the library stays.
 
 **Known limit:** if the computer crashes in the instant between writing a playlist the phone made and noting that it did, and that playlist is edited or renamed there before the next sync, the phone's version comes in again: a song taken out returns, or there is a second copy. Nothing is lost.
 
@@ -222,7 +232,7 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 | Area | Files |
 |---|---|
 | Start-up, command line, developer options | `main.rs`; `version.rs` (the version and commit, found by `build.rs`) |
-| Hub: window, navigation, the library snapshot, every action (play, like, playlist edits, toasts with Undo) | `app.rs`, `nav.rs`, `store.rs` |
+| Hub: window, navigation, the library snapshot, every action (play, like, playlist edits, toasts with Undo) | `app.rs`, `nav.rs`, `store.rs` (the covers for `vinile-catalog`) |
 | Pages | `pages/` (`home`, `search`, `recents`, `collections`, `detail`, `explore`, `insights`, `listening` (its Listening tab), `settings`, `settings_analysis`, `settings_backup`, `tabbed`) |
 | Page building blocks | `list.rs` (every page is one virtualized `GtkListView`), `hero.rs`, `table.rs` (the track table), `cards.rs`, `chart.rs`, `widgets.rs`, `backdrop.rs` |
 | Cards to share | `recap/`: `mod.rs` (what a card says, the dialog, saving), `draw.rs` (the six layouts), `vinyl.rs` (the record's surface, discs, grain, the quiet around the text) |
@@ -234,7 +244,7 @@ Results are keyed by `audio_id`, so they follow the audio across renames, re-tag
 | Checks | `selftest.rs` (`--selftest`, `--playcheck`, `--mixcheck`) |
 
 How pages work:
-- **Snapshot.** `store.rs` holds an in-memory copy of the library (tracks, albums, artists, genres, playlists, likes, play stats). It's rebuilt when the library changes, and pages refer to items by index into it.
+- **Snapshot.** `vinile-catalog` holds an in-memory copy of the library (tracks, albums, artists, genres, playlists, likes, play stats). It's rebuilt when the library changes, and pages refer to items by index into it.
 - **Built fresh.** Every page is rebuilt on navigation, and Back restores the scroll position.
 - **Virtualized lists.** A page is one `GtkListView` whose items are fixed widgets (hero, filter, headers), recycled track rows, and recycled rows of cards. Only what's on screen exists, and covers load only for rows near the visible area.
 - **Rebuilds in place.** A page rebuilt by an edit stays hidden on top of the old one until it has scrolled to the same rows, then replaces it. That's why adding to a playlist or answering something in Insights doesn't jump.

@@ -8490,7 +8490,6 @@ dependencies = [
  "anyhow",
  "async-channel",
  "crossbeam-channel",
- "deunicode",
  "futures-lite",
  "gtk4",
  "image",
@@ -8499,13 +8498,13 @@ dependencies = [
  "libc",
  "lofty",
  "mpris-server",
- "nucleo-matcher",
  "oo7",
  "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",
  "vinile-analysis",
+ "vinile-catalog",
  "vinile-library",
  "vinile-online",
  "vinile-playback",
@@ -8530,6 +8529,16 @@ dependencies = [
  "tract-onnx",
  "vinile-gpu-protocol",
  "vinile-playback",
+]
+
+[[package]]
+name = "vinile-catalog"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "deunicode",
+ "nucleo-matcher",
+ "vinile-library",
 ]
 
 [[package]]

@@ -11,7 +11,7 @@ use crate::hero::{compact_hero, filter_bar, sticky};
 use crate::list::{Block, CardSection, PageList};
 use crate::nav::Route;
 use crate::search::{fold, matches_all};
-use crate::store::sort_key;
+use crate::store::AlbumOrder;
 use crate::table::Section;
 use crate::widgets::{fmt_count, fmt_total, plural};
 
@@ -106,14 +106,6 @@ pub fn tracks(app: &Rc<App>) -> Page {
     Page::of_list(Route::Tracks, pl, Some(entry))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AlbumSort {
-    Artist,
-    Title,
-    Year,
-    Added,
-}
-
 pub fn albums(app: &Rc<App>) -> Page {
     let store = app.store();
     let pl = PageList::new(app);
@@ -126,7 +118,7 @@ pub fn albums(app: &Rc<App>) -> Page {
     let sort = gtk::DropDown::from_strings(&["Artist", "Title", "Year", "Recently added"]);
     sort.add_css_class("sn-dropdown");
     sort.set_tooltip_text(Some("Sort albums"));
-    let state: Rc<RefCell<(String, AlbumSort)>> = Rc::new(RefCell::new((String::new(), AlbumSort::Artist)));
+    let state: Rc<RefCell<(String, AlbumOrder)>> = Rc::new(RefCell::new((String::new(), AlbumOrder::Artist)));
     let update = {
         let (a, w, state) = (Rc::downgrade(app), Rc::downgrade(&pl), state.clone());
         Rc::new(move || {
@@ -134,17 +126,8 @@ pub fn albums(app: &Rc<App>) -> Page {
             let s = app.store();
             let (q, by) = state.borrow().clone();
             let q = fold(&q);
-            let mut ids: Vec<usize> = (0..s.albums.len())
-                .filter(|&i| !s.albums[i].tracks.is_empty() && (q.is_empty() || matches_all(&s.search.albums[i], &q)))
-                .collect();
-            match by {
-                AlbumSort::Artist => ids.sort_by_cached_key(|&i| {
-                    (sort_key(&s.albums[i].artist), s.albums[i].year.unwrap_or(0), sort_key(&s.albums[i].title))
-                }),
-                AlbumSort::Title => ids.sort_by_cached_key(|&i| sort_key(&s.albums[i].title)),
-                AlbumSort::Year => ids.sort_by_key(|&i| (std::cmp::Reverse(s.albums[i].year.unwrap_or(0)), i)),
-                AlbumSort::Added => ids.sort_by_key(|&i| (std::cmp::Reverse(s.albums[i].added_at), i)),
-            }
+            let mut ids = s.albums_by(by);
+            ids.retain(|&i| q.is_empty() || matches_all(&s.search.albums[i], &q));
             pl.replace_tail(2, vec![Block::Cards(CardSection::new(CardKind::Album, ids, 0))]);
         })
     };
@@ -156,10 +139,10 @@ pub fn albums(app: &Rc<App>) -> Page {
     let (st, up) = (state.clone(), update.clone());
     sort.connect_selected_notify(move |d| {
         st.borrow_mut().1 = match d.selected() {
-            1 => AlbumSort::Title,
-            2 => AlbumSort::Year,
-            3 => AlbumSort::Added,
-            _ => AlbumSort::Artist,
+            1 => AlbumOrder::Title,
+            2 => AlbumOrder::Year,
+            3 => AlbumOrder::Added,
+            _ => AlbumOrder::Artist,
         };
         up();
     });
@@ -175,8 +158,7 @@ pub fn albums(app: &Rc<App>) -> Page {
 pub fn artists(app: &Rc<App>) -> Page {
     let store = app.store();
     let pl = PageList::new(app);
-    let mut order: Vec<usize> = (0..store.artists.len()).filter(|&i| !store.artists[i].tracks.is_empty()).collect();
-    order.sort_by_cached_key(|&i| sort_key(&store.artists[i].name));
+    let order = store.artists_by_name();
     let art = store.artists.iter().find_map(|a| a.art.as_ref());
     pl.widget(compact_hero(app, "Artists", &plural(order.len(), "artist", "artists"), art, None));
     pl.set_sticky(&sticky(app, "Artists", art, None));

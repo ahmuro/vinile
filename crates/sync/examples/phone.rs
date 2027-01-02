@@ -57,8 +57,7 @@ fn main() -> anyhow::Result<()> {
     let d = door.clone();
     let say = move || -> anyhow::Result<()> {
         let Some(a) = d.announcement() else { return Ok(()) };
-        let text = [("id", a.id), ("want", a.want.to_string())];
-        daemon.register(ServiceInfo::new(&format!("{SERVICE}.local."), "Pretend phone", "vinile-pretend-phone.local.", ip, a.port, &text[..])?)?;
+        daemon.register(ServiceInfo::new(&format!("{SERVICE}.local."), "Pretend phone", "vinile-pretend-phone.local.", ip, a.port, &a.text()[..])?)?;
         Ok(())
     };
     say()?;
@@ -87,7 +86,7 @@ fn main() -> anyhow::Result<()> {
             ("quit", _) => break,
             ("pair", _) => Invitation::read(rest).map(|i| door.pair(i)),
             ("sync", _) => {
-                door.want_sync();
+                door.want_sync(true);
                 Ok(())
             }
             ("room", _) => {

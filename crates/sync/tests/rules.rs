@@ -438,6 +438,7 @@ fn a_song_deleted_on_the_phone_stays_away_until_asked_for() {
     let o = w.sync_ok();
     assert_eq!((o.files.copied, o.files.missing), (0, 2));
     assert!(w.song("a.wav").is_file() && !o.changes, "the computer isn't told");
+    assert_eq!((w.phone.missing().unwrap(), w.phone.stored().unwrap().0), (vec![a, b], ABC.len() - 2));
     // Not even when the computer's changes or moves.
     std::fs::rename(w.song("b.wav"), w.song("bb.wav")).unwrap();
     wav(&w.song("a.wav"), 99);
@@ -445,8 +446,9 @@ fn a_song_deleted_on_the_phone_stays_away_until_asked_for() {
     let o = w.sync_ok();
     assert_eq!((o.files.copied, o.files.missing), (0, 2));
     assert_eq!((w.phone.song(a).unwrap(), w.phone.song(b).unwrap()), (Song::Missing, Song::Missing));
-    w.phone.copy_again(&[a, b]).unwrap();
+    w.phone.copy_again(&w.phone.missing().unwrap()).unwrap();
     assert_eq!(w.sync_ok().files.copied, 2);
+    assert!(w.phone.missing().unwrap().is_empty());
     w.assert_same();
 }
 

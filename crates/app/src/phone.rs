@@ -20,7 +20,7 @@ use vinile_sync::computer::{self, Choice, Device, Gone, Last};
 use vinile_sync::find::{Finder, Seen};
 use vinile_sync::listen::PORT;
 use vinile_sync::progress::{Now, Stopped};
-use vinile_sync::secure::{NotPaired, Unreachable};
+use vinile_sync::secure::{HungUp, NotPaired, Unreachable};
 use vinile_sync::{Computer, Identity, Invitation, Pairing, Progress, Selection};
 
 use crate::app::App;
@@ -60,6 +60,7 @@ pub struct Trouble {
 #[derive(Debug, Clone, Copy, Default)]
 struct Wish {
     want: u64,
+    by_hand: bool,
     tries: usize,
     done: bool,
 }
@@ -230,7 +231,7 @@ pub(crate) fn seen(app: &Rc<App>, s: Seen) {
     // (Only known ones: anyone can announce as many as they like.)
     if p.view.borrow().as_ref().and_then(|v| v.phone.as_ref()).is_some_and(|d| d.id == s.id) {
         if p.wish.get().want != s.want {
-            p.wish.set(Wish { want: s.want, ..Default::default() });
+            p.wish.set(Wish { want: s.want, by_hand: s.by_hand, ..Default::default() });
         }
         p.seen.borrow_mut().insert(s.id.clone(), s);
         follow_wish(app);
@@ -355,7 +356,8 @@ fn try_code(app: &Rc<App>, code: &Rc<Code>) {
                     }
                 }
                 Err(e) if is_shown(&app, &code) => {
-                    (code.tell)(&app, CodeNews::Trouble(trouble(&e).text));
+                    let text = if e.is::<HungUp>() { "The device at that address hasn't read this code yet.".into() } else { trouble(&e).text };
+                    (code.tell)(&app, CodeNews::Trouble(text));
                     let a = Rc::downgrade(&app);
                     glib::timeout_add_local_once(Duration::from_secs(3), move || {
                         if let Some(app) = a.upgrade().filter(|app| is_shown(app, &code)) {
@@ -438,12 +440,13 @@ pub fn sync_now(app: &Rc<App>, at: Option<SocketAddr>, agreed: Option<usize>) {
     sync(app, true, at, agreed);
 }
 
-/// The phone wants one (it does when its Vinile opens).
+/// The phone wants one: its Vinile was opened, or the button there was pressed.
 fn follow_wish(app: &Rc<App>) {
     let p = &app.phone;
     // The first one starts here: it can take long, and the user chooses what it copies.
     let begun = p.view.borrow().as_ref().and_then(|v| v.phone.as_ref()).is_some_and(|d| d.last.is_some());
-    if begun && app.settings.borrow().phone_auto_sync && !p.wish.get().done {
+    let wish = p.wish.get();
+    if begun && (app.settings.borrow().phone_auto_sync || wish.by_hand) && !wish.done {
         sync(app, false, None, None);
     }
 }
@@ -553,6 +556,10 @@ pub fn trouble(e: &anyhow::Error) -> Trouble {
     if e.is::<Unreachable>() {
         return Trouble { text: "The phone wasn't found. Open Vinile on it, with both devices on the same network.".into(), away: true };
     }
+    if e.is::<HungUp>() {
+        let text = "The phone closed the connection. If it isn't paired with this computer any more, unpair it here, and pair it again.";
+        return Trouble { text: text.into(), away: false };
+    }
     match e.downcast_ref() {
         Some(NotPaired::Other) => Trouble { text: "Another device answered where the phone was. Open Vinile on the phone, and try again.".into(), away: true },
         Some(NotPaired::Refused) => Trouble { text: "The phone doesn't know this computer any more. Unpair it here, and pair it again.".into(), away: false },
@@ -646,6 +653,7 @@ mod tests {
     fn errors_say_what_to_do() {
         assert!(trouble(&Unreachable.into()).away);
         assert!(trouble(&NotPaired::Refused.into()).text.contains("pair it again"));
+        assert!(trouble(&HungUp.into()).text.contains("pair it again"));
         let broke = std::io::Error::new(std::io::ErrorKind::TimedOut, "the other device stopped answering");
         assert!(trouble(&broke.into()).text.contains("goes on from there"));
         assert_eq!(trouble(&anyhow::anyhow!("the phone is in the middle of another sync")).text, "The phone is in the middle of another sync.");

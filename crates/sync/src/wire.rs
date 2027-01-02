@@ -1,8 +1,9 @@
 //! What the two sides say to each other: a message is its length (u32, little-endian) and JSON.
-//! Files, pictures and the library follow a message that gives their size, as they are, and end
-//! with one that gives their XXH3.
+//! Files, pictures and the library follow a message that gives their size, in blocks with their
+//! length (u32) before them, and end with a message that gives their XXH3. A length of 0 ends them
+//! early, and a message says why: so the phone knows a sync that was stopped from a lost connection.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::Xxh3;
@@ -102,7 +103,9 @@ impl<S: Read + Write> Link<S> {
         // Read as it comes, so a length alone doesn't take the memory.
         let mut buf = Vec::new();
         (&mut self.stream).take(len as u64).read_to_end(&mut buf)?;
-        anyhow::ensure!(buf.len() == len, "the connection ended in the middle of a message");
+        if buf.len() != len {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "it ended in the middle of a message").into());
+        }
         match serde_json::from_slice(&buf)? {
             Message::Problem(why) => Err(Refused(why).into()),
             m => Ok(m),
@@ -113,9 +116,10 @@ impl<S: Read + Write> Link<S> {
     /// `unchanged` is asked at the end, `each` told of every block; its error ends the sending.
     pub fn send_data(&mut self, from: &mut dyn Read, size: u64, unchanged: &dyn Fn() -> bool, each: &mut dyn FnMut(usize) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let mut hash = Xxh3::new();
-        let mut buf = vec![0; BLOCK.min(size.max(1) as usize)];
+        let mut block = vec![0; 4 + BLOCK.min(size.max(1) as usize)];
         let (mut left, mut whole) = (size, true);
         while left > 0 {
+            let (len, buf) = block.split_at_mut(4);
             let want = buf.len().min(left as usize);
             let n = if whole { from.read(&mut buf[..want]).unwrap_or(0) } else { 0 };
             let n = if n == 0 {
@@ -125,10 +129,16 @@ impl<S: Read + Write> Link<S> {
             } else {
                 n
             };
+            len.copy_from_slice(&(n as u32).to_le_bytes());
             hash.update(&buf[..n]);
-            self.stream.write_all(&buf[..n])?;
+            self.stream.write_all(&block[..4 + n])?;
             left -= n as u64;
-            each(n)?;
+            if let Err(e) = each(n) {
+                if left > 0 {
+                    self.stream.write_all(&[0; 4])?;
+                }
+                return Err(e);
+            }
         }
         self.send(&Message::End { hash: format!("{:016x}", hash.digest()), whole: whole && unchanged() })
     }
@@ -141,9 +151,15 @@ impl<S: Read + Write> Link<S> {
         let mut buf = vec![0; BLOCK.min(size.max(1) as usize)];
         let (mut left, mut wrote) = (size, Ok(()));
         while left > 0 {
-            let want = buf.len().min(left as usize);
-            let n = self.stream.read(&mut buf[..want])?;
-            anyhow::ensure!(n > 0, "the connection ended in the middle of a file");
+            let mut len = [0; 4];
+            self.stream.read_exact(&mut len)?;
+            let n = u32::from_le_bytes(len) as usize;
+            if n == 0 {
+                // Why comes as an error.
+                return Err(unexpected(&self.recv()?));
+            }
+            anyhow::ensure!(n <= buf.len().min(left as usize), "a block of {n} bytes is too long");
+            self.stream.read_exact(&mut buf[..n])?;
             hash.update(&buf[..n]);
             if wrote.is_ok() {
                 wrote = to.write_all(&buf[..n]);
@@ -160,4 +176,62 @@ impl<S: Read + Write> Link<S> {
 pub fn unexpected(m: &Message) -> anyhow::Error {
     let text = format!("{m:?}");
     anyhow::anyhow!("unexpected answer: {}", text.chars().take(60).collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one side says, to be heard by the other.
+    #[derive(Default)]
+    struct Said(Vec<u8>, usize);
+
+    impl Write for Said {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for Said {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            let n = (&self.0[self.1..]).read(b)?;
+            self.1 += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn data_that_ends_early() {
+        let data: Vec<u8> = (0..BLOCK * 2 + 77).map(|i| (i * 7 % 251) as u8).collect();
+        let size = data.len() as u64;
+        // Stopped after so many blocks (the last one: there is nothing left to stop).
+        for stop in 1..=4 {
+            let (mut link, mut blocks) = (Link::new(Said::default()), 0);
+            let sent = link.send_data(&mut &data[..], size, &|| true, &mut |_| {
+                blocks += 1;
+                anyhow::ensure!(blocks != stop, "stopped");
+                Ok(())
+            });
+            assert_eq!(sent.is_err(), stop < 4);
+            if sent.is_err() {
+                link.send(&Message::Problem("it was stopped".into())).unwrap();
+            }
+            let mut got = Vec::new();
+            match link.recv_data(&mut got, size) {
+                Ok(whole) => assert!(stop == 4 && whole.unwrap() && got == data),
+                Err(e) => assert!(stop < 4 && e.downcast_ref::<Refused>().is_some_and(|r| r.0 == "it was stopped"), "{stop}: {e:#}"),
+            }
+        }
+        // The connection ends, wherever it is: that is another error.
+        let mut link = Link::new(Said::default());
+        link.send_data(&mut &data[..], size, &|| true, &mut |_| Ok(())).unwrap();
+        let all = link.stream.0;
+        for cut in [0, 3, 4, 5, BLOCK, BLOCK + 4, BLOCK + 6, BLOCK * 2 + 50, all.len() - 1] {
+            let e = Link::new(Said(all[..cut].to_vec(), 0)).recv_data(&mut io::sink(), size).unwrap_err();
+            assert!(e.is::<io::Error>(), "{cut}: {e:#}");
+        }
+    }
 }

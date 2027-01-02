@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "vinile-android"
-include(":app", ":waketest")
+include(":app")

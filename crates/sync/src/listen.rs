@@ -8,6 +8,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::pair::Invitation;
@@ -31,6 +32,19 @@ pub struct Announcement {
     pub port: u16,
     /// `want`: another number each time the phone wants to sync, which it does when this opens.
     pub want: u64,
+    /// `hand`: the user pressed the button there, rather than just opening the app.
+    pub by_hand: bool,
+}
+
+impl Announcement {
+    /// The text records.
+    pub fn text(&self) -> Vec<(&'static str, String)> {
+        let mut t = vec![("id", self.id.clone()), ("want", self.want.to_string())];
+        if self.by_hand {
+            t.push(("hand", "1".into()));
+        }
+        t
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +56,15 @@ pub enum Event {
     /// The computer doesn't know this phone any more.
     Unpaired,
     SyncStarted,
-    Synced(Result<Synced, String>),
+    Synced(Result<Synced, Broke>),
+}
+
+/// A sync that ended early.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Broke {
+    pub why: String,
+    /// The connection was lost, so another try can go further. (Not if one side stopped it.)
+    pub lost: bool,
 }
 
 struct Shared {
@@ -53,6 +75,7 @@ struct Shared {
     closed: AtomicBool,
     open: AtomicUsize,
     want: AtomicU64,
+    by_hand: AtomicBool,
     invited: Mutex<Option<(Invitation, Instant)>>,
 }
 
@@ -60,6 +83,7 @@ struct Shared {
 pub struct Listener {
     shared: Arc<Shared>,
     socket: Arc<TcpListener>,
+    waiting: Option<JoinHandle<()>>,
 }
 
 impl Listener {
@@ -75,12 +99,13 @@ impl Listener {
             open: AtomicUsize::new(0),
             // Never one it had before: the computer would think it knew.
             want: AtomicU64::new(crate::now_ms() as u64),
+            by_hand: AtomicBool::new(false),
             invited: Mutex::new(None),
         });
         let socket = Arc::new(socket);
         let (s, l) = (shared.clone(), socket.clone());
-        std::thread::Builder::new().name("sync door".into()).spawn(move || s.wait(&l))?;
-        Ok(Listener { shared, socket })
+        let waiting = std::thread::Builder::new().name("sync door".into()).spawn(move || s.wait(&l))?;
+        Ok(Listener { shared, socket, waiting: Some(waiting) })
     }
 
     /// Where it listens, to be typed in on the computer if it doesn't find the phone.
@@ -100,7 +125,7 @@ impl Listener {
             Some(i) => i.id(),
             None => s.phone.computer().ok()?.map(|_| s.phone.id().to_string())?,
         };
-        Some(Announcement { id, port: s.address.port(), want: s.want.load(Ordering::Relaxed) })
+        Some(Announcement { id, port: s.address.port(), want: s.want.load(Ordering::Relaxed), by_hand: s.by_hand.load(Ordering::Relaxed) })
     }
 
     /// The code was scanned: for the next minutes, wait for the computer that showed it.
@@ -115,8 +140,10 @@ impl Listener {
         (self.shared.tell)(Event::Announce);
     }
 
-    /// Ask the computer to sync, as far as it is there to hear it.
-    pub fn want_sync(&self) {
+    /// Ask the computer to sync, as far as it is there to hear it. `by_hand`: it does then even
+    /// if it is set not to do so by itself.
+    pub fn want_sync(&self, by_hand: bool) {
+        self.shared.by_hand.store(by_hand, Ordering::Relaxed);
         self.shared.want.fetch_add(1, Ordering::Relaxed);
         (self.shared.tell)(Event::Announce);
     }
@@ -127,6 +154,10 @@ impl Drop for Listener {
         self.shared.closed.store(true, Ordering::SeqCst);
         // SAFETY: the socket is open as long as `self.socket` is. This ends the wait in `accept`.
         unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RD) };
+        // So that the port is free for the next one.
+        if let Some(w) = self.waiting.take() {
+            let _ = w.join();
+        }
     }
 }
 
@@ -200,7 +231,7 @@ impl Shared {
             }
             Ok(Heard::Helped | Heard::Nothing) => {}
             // (One of the other connections of a sync may break: the rest does its part.)
-            Err(e) if syncs.get() => (self.tell)(Event::Synced(Err(format!("{e:#}")))),
+            Err(e) if syncs.get() => (self.tell)(Event::Synced(Err(Broke { why: format!("{e:#}"), lost: e.is::<io::Error>() }))),
             Err(_) => {}
         }
         heard.map(drop)

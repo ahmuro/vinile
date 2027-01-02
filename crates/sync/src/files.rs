@@ -102,6 +102,8 @@ pub(crate) struct Plan {
     pub freed: u64,
     pub renamed: usize,
     pub missing: usize,
+    /// Songs that are here as they should be, and their bytes.
+    pub kept: (usize, u64),
 }
 
 /// Storage that phones share between apps keeps times less exactly than the computer does.
@@ -146,7 +148,7 @@ pub(crate) fn plan(db: &Connection, music: &Path, mut wanted: Vec<Wanted>) -> an
     let names: HashSet<String> = wanted.iter().map(|w| w.path.clone()).collect();
     let mut have: HashMap<String, Copy> = copies(db)?.into_iter().map(|c| (c.path.clone(), c)).collect();
     let mut taken: HashSet<String> = have.values().map(|c| folded(&c.local)).collect();
-    let mut plan = Plan { songs: Vec::new(), need: 0, remove: Vec::new(), freed: 0, renamed: 0, missing: 0 };
+    let mut plan = Plan { songs: Vec::new(), need: 0, remove: Vec::new(), freed: 0, renamed: 0, missing: 0, kept: (0, 0) };
     // Copies whose song isn't there by that name any more, by what they hold.
     let mut moved: HashMap<(String, i64, i64), Vec<String>> = HashMap::new();
     for c in have.values().filter(|c| !names.contains(&c.path)) {
@@ -154,6 +156,10 @@ pub(crate) fn plan(db: &Connection, music: &Path, mut wanted: Vec<Wanted>) -> an
             moved.entry((a.clone(), c.size, c.mtime_ns)).or_default().push(c.path.clone());
         }
     }
+    let keep = |plan: &mut Plan, w: &Wanted| {
+        plan.kept.0 += 1;
+        plan.kept.1 += w.size as u64;
+    };
     for w in &mut wanted {
         if let Some(c) = have.get(&w.path) {
             let gone = there(&c.local).is_none();
@@ -165,6 +171,8 @@ pub(crate) fn plan(db: &Connection, music: &Path, mut wanted: Vec<Wanted>) -> an
                 plan.missing += 1;
             } else if (c.size, c.mtime_ns) != (w.size, w.mtime_ns) {
                 plan.songs.push(w.clone());
+            } else {
+                keep(&mut plan, w);
             }
             continue;
         }
@@ -178,6 +186,7 @@ pub(crate) fn plan(db: &Connection, music: &Path, mut wanted: Vec<Wanted>) -> an
             w.local = plain;
             taken.insert(folded(&w.local));
             save(db, w)?;
+            keep(&mut plan, w);
             continue;
         }
         w.local = free_name(music, &w.path, &taken);
@@ -191,6 +200,7 @@ pub(crate) fn plan(db: &Connection, music: &Path, mut wanted: Vec<Wanted>) -> an
                 make_parent(music, &w.local)?;
                 fs::rename(music.join(&old.local), music.join(&w.local))?;
                 tidy(music, &old.local);
+                keep(&mut plan, w);
             }
             taken.remove(&folded(&old.local));
             taken.insert(folded(&w.local));
@@ -339,6 +349,18 @@ pub(crate) fn lacking(lib: &Library, covers: &Path) -> anyhow::Result<Vec<Job>> 
     Ok(lack.chunks(PICTURES).map(|c| Job::Pictures(c.to_vec())).collect())
 }
 
+/// How far the copying is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Copying {
+    /// Songs that are here, of those there will be, and their bytes.
+    pub songs: usize,
+    pub of_songs: usize,
+    pub bytes: u64,
+    pub of_bytes: u64,
+    /// Songs that this sync copies.
+    pub new: usize,
+}
+
 /// The copying of one sync, shared by its connections.
 pub(crate) enum Next {
     Copy(Job),
@@ -348,6 +370,8 @@ pub(crate) enum Next {
 }
 
 pub(crate) struct Work {
+    /// As it was when it began.
+    start: Copying,
     inner: Mutex<Inner>,
     changed: Condvar,
 }
@@ -359,8 +383,8 @@ struct Inner {
 }
 
 impl Work {
-    pub fn new(jobs: Vec<Job>, report: Report) -> Work {
-        Work { inner: Mutex::new(Inner { queue: jobs.into(), active: 0, report }), changed: Condvar::new() }
+    pub fn new(jobs: Vec<Job>, report: Report, start: Copying) -> Work {
+        Work { start, inner: Mutex::new(Inner { queue: jobs.into(), active: 0, report }), changed: Condvar::new() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -407,6 +431,11 @@ impl Work {
 
     pub fn report(&self) -> Report {
         self.lock().report.clone()
+    }
+
+    pub fn copying(&self) -> Copying {
+        let r = &self.lock().report;
+        Copying { songs: self.start.songs + r.copied, bytes: self.start.bytes + r.bytes, ..self.start }
     }
 }
 

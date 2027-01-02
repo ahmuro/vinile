@@ -19,7 +19,7 @@ use crate::apply::{Files, Target, Trash, last_applied};
 use crate::files::{Report, picture};
 use crate::key::{Identity, Key};
 use crate::progress::{Came, Progress, Stage, Stopped};
-use crate::secure::{NotPaired, Patience, ToPhone, Unreachable, connect, refused};
+use crate::secure::{NotPaired, Patience, ToPhone, Unreachable, connect_with, refused};
 use crate::wire::{Kind, Link, Message, PROTOCOL, unexpected};
 use crate::{Halt, Halted, Steps, now_ms};
 
@@ -239,13 +239,14 @@ impl Computer {
         let mut why = anyhow::Error::from(Unreachable);
         for &at in at {
             progress.go_on()?;
-            match connect(at, &self.me, &key, &self.patience) {
+            match connect_with(at, &self.me, &key, &self.patience, &|s| progress.uses(s)) {
                 Ok(s) => return Ok((s, at)),
                 // That something else answers says more than that nothing does.
                 Err(e) if !e.is::<Unreachable>() && !why.is::<NotPaired>() => why = e,
                 Err(_) => {}
             }
         }
+        progress.go_on()?;
         Err(why)
     }
 
@@ -255,13 +256,12 @@ impl Computer {
         let known = self.devices()?.into_iter().find(|d| d.id == device).ok_or_else(|| anyhow::anyhow!("that phone isn't paired"))?;
         let mut at = at.to_vec();
         at.extend(known.address.filter(|a| !at.contains(a)));
-        let (first, at) = self.dial(device, &at, progress)?;
-        progress.uses(first.socket());
+        let (first, at) = self.dial(device, &at, progress).inspect_err(|_| progress.ended())?;
         self.reached(device, at)?;
         let (first, key) = (Mutex::new(Some(first)), device.parse()?);
         let more = || match first.lock().unwrap_or_else(PoisonError::into_inner).take() {
             Some(s) => Ok(s),
-            None => connect(at, &self.me, &key, &self.patience).inspect(|s| progress.uses(s.socket())).map_err(io::Error::other),
+            None => connect_with(at, &self.me, &key, &self.patience, &|s| progress.uses(s)).map_err(io::Error::other),
         };
         let result = self.sync(device, &more, agreed, progress);
         progress.ended();

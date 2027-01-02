@@ -32,7 +32,7 @@ mod palette;
 mod panels;
 mod phone;
 mod player;
-mod search;
+use vinile_catalog::search;
 mod secrets;
 mod selftest;
 mod settings;

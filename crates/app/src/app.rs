@@ -245,7 +245,7 @@ impl App {
         );
         let mood_exclusions = read_moods(&lib);
         let t = std::time::Instant::now();
-        let store = Store::load(&lib).unwrap_or_else(|e| {
+        let store = crate::store::load(&lib).unwrap_or_else(|e| {
             tracing::error!("could not read the library: {e:#}");
             Store::default()
         });
@@ -589,7 +589,7 @@ impl App {
     /// Re-read the library snapshot (after a scan, a file change or an edit) and redraw.
     pub fn reload(self: &Rc<Self>) {
         let t = std::time::Instant::now();
-        match Store::load(&self.lib) {
+        match crate::store::load(&self.lib) {
             Ok(s) => self.set_store(s),
             Err(e) => {
                 tracing::error!("could not reload the library: {e:#}");
@@ -608,7 +608,7 @@ impl App {
     /// Re-read the snapshot after only a playlist's entries changed: the page is rebuilt only
     /// when it shows that playlist (the rest keeps its rows; track indices don't change).
     pub fn reload_keep_page(self: &Rc<Self>, playlist: Option<i64>) {
-        match Store::load(&self.lib) {
+        match crate::store::load(&self.lib) {
             Ok(s) => self.set_store(s),
             Err(e) => {
                 tracing::error!("could not reload the library: {e:#}");

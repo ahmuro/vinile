@@ -1,13 +1,13 @@
-//! What the Android app calls in Rust, through UniFFI. So far this is the proof of step 1
-//! (notes/android-plan.md): reading the desktop's database, receiving files, and trying out
-//! what Android allows in the shared Music folder.
+//! What the Android app calls in Rust, through UniFFI. The app itself is Kotlin (`android/app`);
+//! the library, the history and the sync are the same code as on the desktop (`crates/*`).
 
 uniffi::setup_scaffolding!();
 
-pub mod files;
-pub mod library;
-pub mod receiver;
-pub mod wire;
+pub mod core;
+mod log;
+pub mod shelf;
+
+pub use crate::core::Core;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]

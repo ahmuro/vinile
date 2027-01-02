@@ -13,7 +13,7 @@ use common::*;
 use vinile_sync::listen::Announcement;
 use vinile_sync::pair::{Invitation, Pairing};
 use vinile_sync::progress::{Came, Stage, Stopped};
-use vinile_sync::secure::{NotPaired, Unreachable};
+use vinile_sync::secure::{HungUp, NotPaired, Unreachable};
 use vinile_sync::{Computer, Event, Identity, Listener, Patience, Progress, Selection};
 
 const LOCAL: &str = "127.0.0.1:0";
@@ -253,8 +253,8 @@ fn a_code_is_scanned_and_the_songs_arrive() {
     // The phone asks for a sync by announcing another number.
     let before = t.door.announcement().unwrap();
     let opened = before.want;
-    t.door.want_sync();
-    assert_eq!(t.door.announcement(), Some(Announcement { want: before.want + 1, ..before }));
+    t.door.want_sync(true);
+    assert_eq!(t.door.announcement(), Some(Announcement { want: before.want + 1, by_hand: true, ..before }));
 
     // After a restart too: both keep who they are.
     let Two { mut w, computer, door, .. } = t;
@@ -286,6 +286,9 @@ fn what_a_sync_did_is_told_and_kept() {
     assert_eq!((now.stage, now.songs, now.of_songs, now.bytes, now.of_bytes), (Stage::Copying, 3, 3, all, all));
     let chosen = t.computer.selection(&t.w.device).unwrap().size(&t.w.c()).unwrap();
     assert_eq!(chosen, (3, all));
+    let there = t.w.phone.last().unwrap().unwrap();
+    assert_eq!((there.files.copied, there.went, there.held), (3, Came::default(), false));
+    assert_eq!((t.w.phone.stored().unwrap(), t.w.phone.copying()), ((3, all), None));
 
     let (a, b) = (track(&t.w.p(), "a.wav"), track(&t.w.p(), "b.wav"));
     let p = &t.w.phone;
@@ -301,6 +304,7 @@ fn what_a_sync_did_is_told_and_kept() {
     assert_eq!(d.room, Some(free + all), "what the songs take is room for songs too");
     let last = d.last.unwrap();
     assert_eq!((last.came, last.files.copied, last.held, last.broke), (came, 0, None, None));
+    assert_eq!(p.last().unwrap().unwrap().went, came, "the phone knows what it gave");
     assert_eq!(sync(None).1.came, Came::default(), "each is counted once");
 
     // Many songs go. The user says yes to what they were shown, not to more.
@@ -321,6 +325,7 @@ fn what_a_sync_did_is_told_and_kept() {
     assert_eq!(device().last.unwrap().held.unwrap().songs, 22);
     gone(22, 24);
     assert_eq!(sync(Some(22)).0.held.unwrap().songs, 24, "asked again");
+    assert!(t.w.phone.last().unwrap().unwrap().held);
     assert_eq!(t.w.songs_on_phone().len(), 33);
     let (out, _) = sync(Some(24));
     assert_eq!((out.held, out.files.removed, t.w.songs_on_phone().len()), (None, 24, 9));
@@ -340,14 +345,18 @@ fn a_sync_can_be_stopped() {
     // While it copies, and while the network says nothing at all.
     for (i, trouble) in [Trouble::SlowAll(8), Trouble::Stall(2_000_000)].into_iter().enumerate() {
         let net = Between::new(t.at(), trouble);
+        let here = t.w.songs_on_phone().len();
         let p = Progress::default();
         let (out, took) = std::thread::scope(|s| {
             let syncing = s.spawn(|| t.computer.sync_at(&t.w.device, &[net.at], None, &p));
             let until = Instant::now() + Duration::from_secs(5);
-            while p.now().songs < 2 || (i == 1 && net.passed() < 2_000_000) {
+            let there = || t.w.phone.copying().unwrap_or_default();
+            while p.now().songs < 2 || there().songs <= here || (i == 1 && net.passed() < 2_000_000) {
                 assert!(Instant::now() < until, "{trouble:?}: {:?}", p.now());
                 std::thread::sleep(Duration::from_millis(5));
             }
+            let now = there();
+            assert!(now.of_songs == 20 && now.new + here == 20 && now.bytes < now.of_bytes, "{now:?}, {here} before");
             let started = Instant::now();
             p.stop();
             (syncing.join().unwrap(), started.elapsed())
@@ -362,9 +371,25 @@ fn a_sync_can_be_stopped() {
         drop(net);
         t.settle();
         let events = t.take_events();
-        assert!(matches!(events.last(), Some(Event::Synced(Err(_)))), "{events:?}");
+        // It was told why. Where nothing got through, all it can tell is that it was cut off,
+        // unless the network came back just in time for the last words.
+        let Some(Event::Synced(Err(b))) = events.last() else { panic!("{events:?}") };
+        let told = b.why.contains("stopped on the computer");
+        assert!(told != b.lost && (told || i == 1), "{events:?}");
         assert!((1..20).contains(&t.w.songs_on_phone().len()));
     }
+    // While the two say who they are: nobody answers there.
+    let (quiet, p) = (TcpListener::bind(LOCAL).unwrap(), Progress::default());
+    let took = std::thread::scope(|s| {
+        let syncing = s.spawn(|| t.computer.sync_at(&t.w.device, &[quiet.local_addr().unwrap()], None, &p));
+        let _open = quiet.accept().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        p.stop();
+        assert!(syncing.join().unwrap().unwrap_err().is::<Stopped>());
+        started.elapsed()
+    });
+    assert!(took < Duration::from_millis(500), "{took:?}");
     // Stopped before it began.
     let p = Progress::default();
     p.stop();
@@ -372,6 +397,9 @@ fn a_sync_can_be_stopped() {
     // It goes on from there.
     let here = t.w.songs_on_phone().len();
     assert_eq!(t.sync_ok().files.copied, 20 - here);
+    // The phone tells of all that came since a sync last went through.
+    let told = t.w.phone.last().unwrap().unwrap().files;
+    assert_eq!((told.copied, told.bytes), (20, 20 * 400_000), "{here} before");
 }
 
 #[test]
@@ -522,7 +550,9 @@ fn unpaired_and_paired_again() {
     assert_eq!(t.w.songs_on_phone().len(), 2);
     t.w.phone.record_play(&play(b, 6_000)).unwrap();
     t.w.phone.add_to_playlist(playlist(&t.w.p(), "Mine").unwrap(), &[b], None).unwrap();
+    assert!(t.w.phone.last().unwrap().is_some());
     let t = t.paired();
+    assert_eq!(t.w.phone.last().unwrap(), None, "what to copy is chosen anew");
     assert!(t.sync_ok().changes);
     assert_eq!((count(&t.w.c(), "play_events"), list(&t.w.c(), "Mine")), (2, "a b".into()));
 
@@ -537,7 +567,7 @@ fn unpaired_and_paired_again() {
     // From the phone.
     t.w.phone.unpair().unwrap();
     assert_eq!(t.door.announcement(), None);
-    assert!(t.sync(t.at()).is_err());
+    assert!(t.sync(t.at()).unwrap_err().is::<HungUp>());
     t.settle();
     assert_eq!(t.w.songs_on_phone().len(), 2);
 }
@@ -606,6 +636,9 @@ fn a_bad_network_only_costs_time() {
         let events = t.take_events();
         let events: Vec<&Event> = events.iter().filter(|e| !matches!(e, Event::Announce | Event::Paired(_))).collect();
         assert!(matches!(&events[..], [] | [Event::SyncStarted, Event::Synced(_)]), "{trouble:?}: {events:?}");
+        if let Some(Event::Synced(Err(broke))) = events.last() {
+            assert!(broke.lost, "{trouble:?}: {broke:?}");
+        }
         assert!(started.elapsed() < Duration::from_secs(5), "{trouble:?} took {:?}", started.elapsed());
         // (Losing one of the three connections for songs isn't an error: the others do its part.)
         if let Ok(out) = &out {
@@ -645,6 +678,18 @@ fn one_slow_connection_does_not_time_out_the_others() {
 }
 
 #[test]
+fn a_door_opens_again_where_it_was() {
+    let t = with_songs(&["a.wav"]).paired();
+    let at = t.at();
+    let Two { w, mut door, .. } = t;
+    for _ in 0..200 {
+        drop(door);
+        door = Listener::open(w.phone.clone(), at, quick(), |_| {}).unwrap();
+        assert_eq!(door.address(), at);
+    }
+}
+
+#[test]
 fn a_closed_door() {
     let t = with_songs(&["a.wav"]).paired();
     let at = t.at();
@@ -671,7 +716,7 @@ fn the_phone_is_found() {
     daemon.disable_interface(IfKind::All).unwrap();
     daemon.enable_interface(local).unwrap();
     let announce = |a: &Announcement| {
-        let text = [("id", a.id.clone()), ("want", a.want.to_string())];
+        let text = a.text();
         let info = ServiceInfo::new("_vinile._tcp.local.", "Vinile test", "vinile-test.local.", local, a.port, &text[..]).unwrap();
         daemon.register(info).unwrap();
     };
@@ -691,10 +736,10 @@ fn the_phone_is_found() {
     announce(&t.door.announcement().unwrap());
     let s = wait(&|s| s.id == phone.id);
     t.computer.sync_at(&phone.id, &s.at, None, &Progress::default()).unwrap();
-    t.door.want_sync();
+    t.door.want_sync(true);
     announce(&t.door.announcement().unwrap());
     let started = Instant::now();
-    let again = wait(&|n| n.id == phone.id && n.want == s.want + 1);
+    let again = wait(&|n| n.id == phone.id && n.want == s.want + 1 && n.by_hand && !s.by_hand);
     println!("a wish to sync is heard after {:?}", started.elapsed());
     assert_eq!(again.at, s.at);
     let _ = daemon.shutdown();

@@ -13,3 +13,8 @@ export CXX_aarch64_linux_android=$_bin/aarch64-linux-android$ANDROID_API-clang++
 export AR_aarch64_linux_android=$_bin/llvm-ar
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUNNER=$_tools/adb-run.sh
+# The same for the emulator.
+export CC_x86_64_linux_android=$_bin/x86_64-linux-android$ANDROID_API-clang
+export CXX_x86_64_linux_android=$_bin/x86_64-linux-android$ANDROID_API-clang++
+export AR_x86_64_linux_android=$_bin/llvm-ar
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$CC_x86_64_linux_android

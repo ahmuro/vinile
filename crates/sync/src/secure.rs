@@ -47,6 +47,12 @@ impl Default for Patience {
 #[error("the phone can't be reached")]
 pub struct Unreachable;
 
+/// Something is there, but it ended the connection before saying anything. A phone that isn't
+/// paired does that.
+#[derive(Debug, thiserror::Error)]
+#[error("the other device hung up")]
+pub struct HungUp;
+
 /// The other device isn't the one it should be, or doesn't think so of this one.
 #[derive(Debug, thiserror::Error)]
 pub enum NotPaired {
@@ -182,10 +188,16 @@ pub type ToComputer = Secure<ServerConnection, rustls::server::ServerConnectionD
 
 /// Connect to the device with the key `them`.
 pub fn connect(at: SocketAddr, me: &Identity, them: &Key, patience: &Patience) -> anyhow::Result<ToPhone> {
+    connect_with(at, me, them, patience, &|_| ())
+}
+
+/// `opened` gets the connection before the two say who they are, which can take a while.
+pub(crate) fn connect_with(at: SocketAddr, me: &Identity, them: &Key, patience: &Patience, opened: &dyn Fn(&TcpStream)) -> anyhow::Result<ToPhone> {
     let sock = TcpStream::connect_timeout(&at, patience.connect).map_err(|e| {
         tracing::debug!("{at}: {e}");
         Unreachable
     })?;
+    opened(&sock);
     // No SNI is sent: the name is only there because rustls wants one.
     let conn = ClientConnection::new(Arc::new(client_config(me, them)?), ServerName::try_from("vinile.invalid")?)?;
     Secure(StreamOwned::new(conn, sock)).greet(patience)
@@ -202,26 +214,29 @@ where
     C: DerefMut<Target = ConnectionCommon<D>>,
     D: SideData,
 {
-    pub(crate) fn socket(&self) -> &TcpStream {
-        &self.0.sock
-    }
-
     /// Both prove who they are. (Not with rustls' own loop: someone who sends a byte now and
     /// then would keep that going for ever.)
     fn greet(mut self, patience: &Patience) -> anyhow::Result<Self> {
         let until = Instant::now() + patience.greet;
         let StreamOwned { conn, sock } = &mut self.0;
         sock.set_nodelay(true)?;
+        // Who closes with something unread resets the connection: that is hanging up, too.
+        let mut heard = false;
+        let gone = |e: io::Error, heard: bool| -> anyhow::Error {
+            use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+            if !heard && matches!(e.kind(), BrokenPipe | ConnectionAborted | ConnectionReset) { HungUp.into() } else { plain(e).into() }
+        };
         while conn.is_handshaking() || conn.wants_write() {
             let left = until.saturating_duration_since(Instant::now());
             anyhow::ensure!(!left.is_zero(), "the other device took too long to say who it is");
             sock.set_read_timeout(Some(left))?;
             sock.set_write_timeout(Some(left))?;
             if conn.wants_write() {
-                conn.write_tls(sock)?;
+                conn.write_tls(sock).map_err(|e| gone(e, heard))?;
                 continue;
             }
-            anyhow::ensure!(conn.read_tls(sock).map_err(plain)? > 0, "the other device hung up");
+            anyhow::ensure!(conn.read_tls(sock).map_err(|e| gone(e, heard))? > 0, HungUp);
+            heard = true;
             if let Err(e) = conn.process_new_packets() {
                 // It is told why, when this is dropped.
                 return Err(match e {

@@ -17,6 +17,8 @@ pub struct Seen {
     pub at: Vec<SocketAddr>,
     /// Another number each time it wants to sync.
     pub want: u64,
+    /// Its user pressed the button.
+    pub by_hand: bool,
 }
 
 /// Looks for phones until it is dropped.
@@ -64,6 +66,7 @@ impl Drop for Finder {
 fn seen(s: &ResolvedService) -> Option<Seen> {
     let id = s.get_property_val_str("id").filter(|id| id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))?;
     let want = s.get_property_val_str("want").and_then(|n| n.parse().ok()).unwrap_or(0);
+    let by_hand = s.get_property_val_str("hand") == Some("1");
     let mut at: Vec<SocketAddr> = s
         .addresses
         .iter()
@@ -77,5 +80,5 @@ fn seen(s: &ResolvedService) -> Option<Seen> {
     at.sort_by_key(|a| (a.is_ipv6(), *a));
     // (A phone has a few; a hundred would be someone's joke.)
     at.truncate(8);
-    (!at.is_empty() && s.port != 0).then(|| Seen { id: id.to_string(), at, want })
+    (!at.is_empty() && s.port != 0).then(|| Seen { id: id.to_string(), at, want, by_hand })
 }

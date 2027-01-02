@@ -1,0 +1,8 @@
+<resources>
+    <!-- Dark only. What shows before the first screen is drawn. -->
+    <style name="Vinile" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B0B0C</item>
+        <item name="android:colorAccent">#9FB4FF</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

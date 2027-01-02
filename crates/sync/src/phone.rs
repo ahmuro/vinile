@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use vinile_library::changes::What as Noted;
 use vinile_library::edit::{EditError, EntryRef, file_name_for};
 use vinile_library::mixes::ResumePoint;
@@ -29,8 +30,9 @@ use vinile_library::{AppPaths, Library, Options, db};
 
 use crate::apply::{Rows, Target, last_applied, last_changed, playlist_by_uid};
 use crate::change::{Added, Change, Edit, Head, Item, Name, Spot, What, refs};
-use crate::files::{self, Job, KEEP_FREE, Next, Part, Report, Wanted, Work};
+use crate::files::{self, Copying, Job, KEEP_FREE, Next, Part, Report, Wanted, Work};
 use crate::key::{Identity, Key};
+use crate::progress::Came;
 use crate::secure::Patience;
 use crate::wire::{Kind, Link, Message, PROTOCOL, unexpected};
 use crate::{Halt, Halted, Steps, now_ms};
@@ -80,6 +82,18 @@ pub struct Synced {
     pub files: Report,
 }
 
+/// The last sync that went through, as the phone keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Last {
+    /// Unix ms.
+    pub at: i64,
+    /// What the computer took from here.
+    pub went: Came,
+    pub held: bool,
+    pub files: Report,
+}
+
 /// What a connection was for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Heard {
@@ -108,6 +122,10 @@ pub struct Phone {
     syncing: Mutex<()>,
     /// What the sync under way has to copy, for its other connections.
     work: Mutex<Option<Arc<Work>>>,
+    /// What the computer took in syncs that broke off since one last went through.
+    went: Mutex<Came>,
+    /// What those copied. (Kept as it is: a song on another connection can still arrive after the end.)
+    broke: Mutex<Vec<Arc<Work>>>,
 }
 
 struct State {
@@ -251,6 +269,8 @@ impl Phone {
             state: Mutex::new(State { db, lib: None }),
             syncing: Mutex::new(()),
             work: Mutex::new(None),
+            went: Mutex::default(),
+            broke: Mutex::default(),
         };
         {
             let mut s = lock(&phone.state);
@@ -287,6 +307,28 @@ impl Phone {
         &self.name
     }
 
+    /// Bytes free where the songs are.
+    pub fn free(&self) -> Option<u64> {
+        (self.free)(&self.music)
+    }
+
+    /// Songs that are here, and their bytes.
+    pub fn stored(&self) -> anyhow::Result<(usize, u64)> {
+        let (songs, bytes): (i64, i64) =
+            lock(&self.state).db.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM files WHERE NOT missing", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok((songs as usize, bytes as u64))
+    }
+
+    /// Of the sync under way, once it copies something.
+    pub fn copying(&self) -> Option<Copying> {
+        lock(&self.work).as_ref().map(|w| w.copying())
+    }
+
+    /// The last sync that went through, since they were paired.
+    pub fn last(&self) -> anyhow::Result<Option<Last>> {
+        Ok(lock(&self.state).get("last")?.and_then(|l| serde_json::from_str(&l).ok()))
+    }
+
     /// The computer it follows, and its name.
     pub fn computer(&self) -> anyhow::Result<Option<(Key, String)>> {
         let s = lock(&self.state);
@@ -300,6 +342,8 @@ impl Phone {
         let tx = s.db.transaction()?;
         put(&tx, "computer", &computer.to_string())?;
         put(&tx, "computer_name", name)?;
+        // (Nothing went through with this one yet.)
+        tx.execute("DELETE FROM meta WHERE key = 'last'", [])?;
         Ok(tx.commit()?)
     }
 
@@ -543,6 +587,38 @@ impl Phone {
         })
     }
 
+    /// The tracks whose song was copied: `false` if something else deleted it since, as far as is
+    /// known ([`Phone::song`] looks, and each sync).
+    pub fn copied(&self) -> anyhow::Result<HashMap<i64, bool>> {
+        let s = lock(&self.state);
+        let Some(lib) = &s.lib else { return Ok(HashMap::new()) };
+        let files: HashMap<String, bool> =
+            s.db.prepare("SELECT path, NOT missing FROM files")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let c = lib.reader()?;
+        let mut q = c.prepare("SELECT id, path FROM tracks WHERE missing_since IS NULL")?;
+        let all = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = HashMap::with_capacity(files.len());
+        for t in all {
+            let (id, path) = t?;
+            out.extend(files.get(&path).map(|&here| (id, here)));
+        }
+        Ok(out)
+    }
+
+    /// Songs that something else on the phone deleted, as far as is known: each sync looks.
+    pub fn missing(&self) -> anyhow::Result<Vec<i64>> {
+        let s = lock(&self.state);
+        let Some(lib) = &s.lib else { return Ok(Vec::new()) };
+        let c = lib.reader()?;
+        let mut find = c.prepare("SELECT id FROM tracks WHERE path = ?1 AND missing_since IS NULL")?;
+        let paths: Vec<String> = s.db.prepare("SELECT path FROM files WHERE missing ORDER BY path")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for p in paths {
+            out.extend(find.query_row([p], |r| r.get::<_, i64>(0)).optional()?);
+        }
+        Ok(out)
+    }
+
     /// Copy these again at the next sync, though something on the phone deleted them.
     pub fn copy_again(&self, tracks: &[i64]) -> anyhow::Result<()> {
         for &t in tracks {
@@ -609,7 +685,14 @@ impl Phone {
             Err(TryLockError::WouldBlock) => anyhow::bail!("the phone is in the middle of another sync"),
         };
         syncs();
-        self.sync(link).map(Heard::Synced)
+        let done = self.sync(link)?;
+        let mut last = Last { at: (self.clock)(), went: std::mem::take(&mut *lock(&self.went)), held: done.held, files: done.files.clone() };
+        for r in std::mem::take(&mut *lock(&self.broke)).iter().map(|w| w.report()) {
+            last.files.copied += r.copied;
+            last.files.bytes += r.bytes;
+        }
+        put(&lock(&self.state).db, "last", &serde_json::to_string(&last)?)?;
+        Ok(Heard::Synced(done))
     }
 
     fn sync<S: Read + Write>(&self, link: &mut Link<S>) -> anyhow::Result<Synced> {
@@ -638,8 +721,10 @@ impl Phone {
         }
         let count = batches.len();
         for (i, list) in batches.into_iter().enumerate() {
+            let went: Came = list.iter().collect();
             link.send(&Message::Changes { list, again, more: i + 1 < count })?;
             let Message::Took { n } = link.recv()? else { anyhow::bail!("the computer didn't say what it took") };
+            lock(&self.went).add(&went);
             self.taken(&lock(&self.state), n)?;
         }
 
@@ -708,7 +793,7 @@ impl Phone {
     /// aren't wanted any more go.
     fn copy_all<S: Read + Write>(&self, link: &mut Link<S>) -> anyhow::Result<Report> {
         let mut report = Report::default();
-        let (mut jobs, remove, songs, bytes) = {
+        let (mut jobs, remove, songs, bytes, start) = {
             let s = lock(&self.state);
             let Some(lib) = &s.lib else { anyhow::bail!("no library to copy songs for") };
             let chosen: Vec<i64> = s.get("chosen")?.map_or(Ok(Vec::new()), |c| serde_json::from_str(&c))?;
@@ -734,13 +819,14 @@ impl Phone {
                 }
             }
             // The pictures first: they are small, and the lists show them.
-            let (songs, bytes) = (plan.songs.len(), plan.songs.iter().map(|w| w.size as u64).sum());
+            let (songs, bytes) = (plan.songs.len(), plan.songs.iter().map(|w| w.size as u64).sum::<u64>());
             let jobs: Vec<Job> = pictures.into_iter().chain(plan.songs.into_iter().map(Job::Song)).collect();
-            (jobs, plan.remove, songs, bytes)
+            let start = Copying { songs: plan.kept.0, of_songs: plan.kept.0 + songs, bytes: plan.kept.1, of_bytes: plan.kept.1 + bytes, new: songs };
+            (jobs, plan.remove, songs, bytes, start)
         };
         if !jobs.is_empty() {
             let many = jobs.len().min(CONNECTIONS) - 1;
-            let work = Arc::new(Work::new(std::mem::take(&mut jobs), report));
+            let work = Arc::new(Work::new(std::mem::take(&mut jobs), report, start));
             *lock(&self.work) = Some(work.clone());
             let copied = (|| {
                 link.send(&Message::Copying { songs, bytes })?;
@@ -752,6 +838,7 @@ impl Phone {
             *lock(&self.work) = None;
             if copied.is_err() {
                 work.stop();
+                lock(&self.broke).push(work.clone());
             }
             copied?;
             report = work.report();

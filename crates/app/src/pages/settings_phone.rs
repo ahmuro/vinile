@@ -175,7 +175,7 @@ fn syncing(app: &Rc<App>, v: &View, p: &Device) -> adw::PreferencesGroup {
         }
     }
     let a = Rc::downgrade(app);
-    g.add(&switch_row("Sync by itself", "When you open Vinile on the phone, and a few times a day on Wi-Fi", app.settings.borrow().phone_auto_sync, move |on| {
+    g.add(&switch_row("Sync by itself", "When you open Vinile on the phone", app.settings.borrow().phone_auto_sync, move |on| {
         if let Some(app) = a.upgrade() {
             app.settings.borrow_mut().phone_auto_sync = on;
             app.save_settings();

@@ -2898,7 +2898,7 @@ fn phone_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
     };
     let announce = || {
         if let Some(a) = door.announcement() {
-            crate::phone::seen(app, Seen { id: a.id, at: vec![door.address()], want: a.want });
+            crate::phone::seen(app, Seen { id: a.id, at: vec![door.address()], want: a.want, by_hand: a.by_hand });
         }
     };
 
@@ -2939,7 +2939,7 @@ fn phone_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
     // Over a slow connection, to see it under way and stop it.
     let Ok(road) = slow_road(door.address()) else { return check("phone: a slow connection", false, String::new()) };
     if let Some(a) = door.announcement() {
-        crate::phone::seen(app, Seen { id: a.id, at: vec![road], want: a.want });
+        crate::phone::seen(app, Seen { id: a.id, at: vec![road], want: a.want, by_hand: a.by_hand });
     }
     press(on_page("phone-sync"));
     let moving = wait_for(10_000, || here().len() > 2 && text("phone-progress").contains(" of "));
@@ -2982,20 +2982,20 @@ fn phone_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
     let plays = || app.lib.reader().and_then(|c| Ok(c.query_row("SELECT COUNT(*) FROM play_events", [], |r| r.get::<_, i64>(0))?)).unwrap_or(-1);
     let before = plays();
     app.settings.borrow_mut().phone_auto_sync = false;
-    door.want_sync();
+    door.want_sync(false);
     announce();
     pump(300);
     let quiet = idle() && plays() == before;
-    app.settings.borrow_mut().phone_auto_sync = true;
-    door.want_sync();
+    door.want_sync(true);
     announce();
     let began = !idle();
     let done = synced();
+    app.settings.borrow_mut().phone_auto_sync = true;
     let store = app.store();
     let list = store.playlists.iter().find(|p| p.title == "From the phone").map(|p| (p.id, p.entries.len()));
     let file = list.map(|(id, _)| file_lines(app, id).len());
     check(
-        "phone: it asks, and its like, play and playlist are here at once (not with that turned off)",
+        "phone: with that turned off, only its button makes it sync; its like, play and playlist are here at once",
         quiet && began && done && did.iter().all(Option::is_none) && store.track_ix.get(&a).is_some_and(|&t| store.liked(t) != liked) && plays() == before + 1 && file == Some(2),
         format!("quiet {quiet}, began {began}, {did:?}, list {list:?}, lines {file:?}, plays {before} → {}", plays()),
     );
@@ -3059,7 +3059,7 @@ fn phone_checks(app: &Rc<App>, check: &mut dyn FnMut(&str, bool, String)) {
     synced();
     let _ = std::fs::remove_dir_all(&dir);
     wait_for(20_000, || copies(app) == 0);
-    door.want_sync();
+    door.want_sync(false);
     announce();
     synced();
     wait_for(3000, || on_page("phone-delete").is_some());

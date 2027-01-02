@@ -3,6 +3,7 @@
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,7 @@ pub enum Stage {
     Copying,
 }
 
-/// What came back from the phone.
+/// What came back from the phone, or went from it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Came {
@@ -35,6 +36,13 @@ impl Came {
         *self != Came::default()
     }
 
+    pub(crate) fn add(&mut self, o: &Came) {
+        self.plays += o.plays;
+        self.likes += o.likes;
+        self.playlists += o.playlists;
+        self.others += o.others;
+    }
+
     fn count(&mut self, c: &Change) {
         *match c.what {
             What::Play { .. } => &mut self.plays,
@@ -42,6 +50,14 @@ impl Came {
             What::Playlist { .. } => &mut self.playlists,
             What::Mood { .. } | What::LyricsOffset { .. } | What::Resume { .. } | What::Forget { .. } => &mut self.others,
         } += 1;
+    }
+}
+
+impl<'a> FromIterator<&'a Change> for Came {
+    fn from_iter<I: IntoIterator<Item = &'a Change>>(changes: I) -> Came {
+        let mut all = Came::default();
+        changes.into_iter().for_each(|c| all.count(c));
+        all
     }
 }
 
@@ -60,6 +76,9 @@ pub struct Now {
 #[derive(Debug, thiserror::Error)]
 #[error("the sync was stopped on the computer")]
 pub struct Stopped;
+
+/// How long a sync that was stopped has to say so to the phone.
+const FAREWELL: Duration = Duration::from_millis(300);
 
 /// Of one sync.
 #[derive(Default)]
@@ -81,10 +100,18 @@ impl Progress {
     /// Stop soon, wherever it is. What was copied stays, and the next sync goes on from there.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        // Who waits for the phone's next word hears the end. The phone can still be told why.
-        for c in lock(&self.connections).iter() {
+        // Who waits for the phone's next word hears the end. The phone can still be told why…
+        let all: Vec<TcpStream> = lock(&self.connections).iter().filter_map(|c| c.try_clone().ok()).collect();
+        for c in &all {
             let _ = c.shutdown(Shutdown::Read);
         }
+        // …but for a moment only: where the network hangs, so does who writes to it.
+        std::thread::spawn(move || {
+            std::thread::sleep(FAREWELL);
+            for c in all {
+                let _ = c.shutdown(Shutdown::Both);
+            }
+        });
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -95,11 +122,11 @@ impl Progress {
         if self.is_stopped() { Err(Stopped) } else { Ok(()) }
     }
 
-    /// A connection that stopping has to end.
+    /// A connection that stopping has to end. To be told as soon as it is open.
     pub(crate) fn uses(&self, c: &TcpStream) {
         let mut all = lock(&self.connections);
         if self.is_stopped() {
-            let _ = c.shutdown(Shutdown::Read);
+            let _ = c.shutdown(Shutdown::Both);
         }
         all.extend(c.try_clone());
     }
